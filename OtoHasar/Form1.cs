@@ -1,10 +1,14 @@
 using System;
 using System.Collections.Generic;
 using System.Data;
+using System.Diagnostics;
 using System.Drawing;
 using System.Globalization;
 using System.IO;
+using System.Linq;
 using System.Text;
+using System.Text.Json;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 using Microsoft.Data.SqlClient;
 
@@ -58,6 +62,7 @@ namespace OtoHasar
         private Button _btnGecmisTemizle = null!;
         private Button _btnRaporIndir = null!;
         private Button _btnYenile = null!;
+        private Button _btnGorselMod = null!;
         private DataGridView _dgvGecmis = null!;
         private DataGridView _dgvHasarDetay = null!;
         private PictureBox _pbGecmisGorsel = null!;
@@ -74,8 +79,22 @@ namespace OtoHasar
 
         private DataTable? _gecmisTablo;
         private string? _secilenFotoYolu;
+        private string? _aktifOrijinalGorselYolu;
+        private string? _aktifIslenmisGorselYolu;
+        private bool _orijinalGorselGosteriliyor = false;
 
         private bool AdminMi => string.Equals(_aktifRol, "Admin", StringComparison.OrdinalIgnoreCase);
+
+        private sealed class YoloTespit
+        {
+            public string tur { get; set; } = string.Empty;
+            public string konum { get; set; } = string.Empty;
+            public double guven { get; set; }
+            public float x { get; set; }
+            public float y { get; set; }
+            public float w { get; set; }
+            public float h { get; set; }
+        }
 
         private sealed class EskiAnaliz
         {
@@ -113,7 +132,9 @@ namespace OtoHasar
             this.Size = new Size(1240, 760);
             this.MinimumSize = new Size(1080, 680);
             this.StartPosition = FormStartPosition.CenterScreen;
+            this.WindowState = FormWindowState.Maximized;
             this.BackColor = Color.FromArgb(245, 246, 248);
+            this.Resize += (s, e) => SayfaDuzeniniUyarla();
 
             var fNormal = new Font("Segoe UI", 9.5f);
             var fKalin = new Font("Segoe UI", 9.5f, FontStyle.Bold);
@@ -214,6 +235,8 @@ namespace OtoHasar
                 _pnlAnaSayfa, _pnlGecmis, _pnlProfil,
                 _pnlSol, _pnlUst
             });
+
+            SayfaDuzeniniUyarla();
         }
 
         private static Button SolButonYap(string yazi, int top, Font font)
@@ -232,6 +255,101 @@ namespace OtoHasar
             };
             btn.FlatAppearance.BorderSize = 0;
             return btn;
+        }
+
+        private static string PlakaBicimlendir(string? hamPlaka)
+        {
+            if (string.IsNullOrWhiteSpace(hamPlaka))
+                return string.Empty;
+
+            string buyuk = hamPlaka.Trim().ToUpper(new CultureInfo("tr-TR"));
+            var parcalar = buyuk.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+            return string.Join(" ", parcalar);
+        }
+
+        private void AnalizKontrolleriniKilitle(bool kilitli)
+        {
+            _btnAnalizEt.Enabled = !kilitli;
+            _btnFotoSec.Enabled = !kilitli;
+            _cmbArac.Enabled = !kilitli;
+            _txtMarka.Enabled = !kilitli;
+            _txtModel.Enabled = !kilitli;
+            _txtPlaka.Enabled = !kilitli;
+        }
+
+        private void SayfaDuzeniniUyarla()
+        {
+            int solPay = 24;
+            int sagPay = 24;
+            int altPay = 24;
+
+            // Ana Sayfa düzeni
+            if (_pnlAnaSayfa != null && _pbYeniGorsel != null && _dgvYeniHasarlar != null)
+            {
+                int w = Math.Max(820, _pnlAnaSayfa.ClientSize.Width);
+                int h = Math.Max(560, _pnlAnaSayfa.ClientSize.Height);
+                int icGenislik = w - solPay - sagPay;
+                int altY = 258;
+                int altYukseklik = Math.Max(260, h - altY - altPay);
+
+                int gorselGenislik = Math.Max(420, (int)(icGenislik * 0.56f));
+                int araBosluk = 16;
+                int tabloGenislik = Math.Max(280, icGenislik - gorselGenislik - araBosluk);
+                int tabloSol = solPay + gorselGenislik + araBosluk;
+
+                _lblYeniDurum.Width = Math.Max(400, gorselGenislik);
+                _pbYeniGorsel.SetBounds(solPay, altY, gorselGenislik, altYukseklik);
+
+                if (_pnlAnaSayfa.Controls[12] is Label lblHasar)
+                {
+                    lblHasar.Location = new Point(tabloSol, 232);
+                }
+
+                _dgvYeniHasarlar.SetBounds(tabloSol, altY, tabloGenislik, altYukseklik);
+            }
+
+            // Geçmiş ekranı düzeni
+            if (_pnlGecmis != null && _dgvGecmis != null && _dgvHasarDetay != null && _pbGecmisGorsel != null)
+            {
+                int w = Math.Max(820, _pnlGecmis.ClientSize.Width);
+                int h = Math.Max(560, _pnlGecmis.ClientSize.Height);
+                int icGenislik = w - solPay - sagPay;
+
+                int araBosluk = 16;
+                int solKolonW = Math.Max(460, (int)(icGenislik * 0.56f));
+                int sagKolonW = Math.Max(320, icGenislik - solKolonW - araBosluk);
+                int sagKolonX = solPay + solKolonW + araBosluk;
+
+                int ustTabloY = 114;
+                int toplamAltH = Math.Max(340, h - ustTabloY - altPay);
+                int detayBaslikH = 24;
+                int ustTabloH = Math.Max(180, (int)((toplamAltH - detayBaslikH - 8) * 0.54f));
+                int detayBaslikY = ustTabloY + ustTabloH + 6;
+                int detayTabloY = detayBaslikY + detayBaslikH;
+                int detayTabloH = Math.Max(140, (ustTabloY + toplamAltH) - detayTabloY);
+
+                _dgvGecmis.SetBounds(solPay, ustTabloY, solKolonW, ustTabloH);
+
+                if (_pnlGecmis.Controls[8] is Label lblDetay)
+                {
+                    lblDetay.Location = new Point(solPay, detayBaslikY);
+                }
+
+                _dgvHasarDetay.SetBounds(solPay, detayTabloY, solKolonW, detayTabloH);
+
+                if (_btnGorselMod != null)
+                {
+                    int modBtnW = 135;
+                    _btnGorselMod.SetBounds(sagKolonX + sagKolonW - modBtnW, 82, modBtnW, 26);
+                    _lblGecmisDurum.SetBounds(solPay, 84, Math.Max(300, (sagKolonX + sagKolonW - modBtnW - 12) - solPay), 24);
+                }
+                else
+                {
+                    _lblGecmisDurum.Width = Math.Max(300, solKolonW);
+                }
+
+                _pbGecmisGorsel.SetBounds(sagKolonX, ustTabloY, sagKolonW, toplamAltH);
+            }
         }
 
         private void SayfaAc(Panel hedef, Button aktifButon)
@@ -253,6 +371,8 @@ namespace OtoHasar
                     btn.ForeColor = Color.FromArgb(215, 222, 232);
                 }
             }
+
+            SayfaDuzeniniUyarla();
         }
 
         private void AnaSayfaVeAnalizHazirla(Font fNormal, Font fKalin, Font fSayi)
@@ -273,21 +393,23 @@ namespace OtoHasar
             _lblToplamHasar = s2;
             _lblToplamArac = s3;
 
-            // Araç seçimi & ekleme satırı
+            // Araç seçimi ve doğrudan marka/model/plaka giriş satırı
             var lblArac = new Label { Text = "Araç:", Location = new Point(24, 162), AutoSize = true, Font = fNormal };
             _cmbArac = new ComboBox
             {
                 Location = new Point(66, 158),
-                Size = new Size(235, 28),
+                Size = new Size(220, 28),
                 DropDownStyle = ComboBoxStyle.DropDownList,
                 Font = fNormal
             };
 
-            _txtMarka = new TextBox { PlaceholderText = "Marka", Location = new Point(315, 158), Size = new Size(110, 28), Font = fNormal };
-            _txtModel = new TextBox { PlaceholderText = "Model", Location = new Point(431, 158), Size = new Size(110, 28), Font = fNormal };
-            _txtPlaka = new TextBox { PlaceholderText = "Plaka", Location = new Point(547, 158), Size = new Size(120, 28), Font = fNormal };
+            _txtMarka = new TextBox { PlaceholderText = "Marka", Location = new Point(296, 158), Size = new Size(125, 28), Font = fNormal };
+            _txtModel = new TextBox { PlaceholderText = "Model", Location = new Point(429, 158), Size = new Size(125, 28), Font = fNormal };
+            _txtPlaka = new TextBox { PlaceholderText = "Plaka", Location = new Point(562, 158), Size = new Size(135, 28), Font = fNormal };
+            _txtPlaka.Leave += (s, e) => _txtPlaka.Text = PlakaBicimlendir(_txtPlaka.Text);
 
-            _btnAracEkle = new Button { Text = "Araç Ekle", Location = new Point(675, 157), Size = new Size(95, 30), Font = fNormal };
+            // Gizli tutuldu; artık Analiz Et doğrudan marka/model/plakayı kaydeder
+            _btnAracEkle = new Button { Text = "Araç Ekle", Location = new Point(705, 157), Size = new Size(95, 30), Font = fNormal, Visible = false };
             _btnAracEkle.Click += AracEkle;
 
             // Fotoğraf seçme ve analiz butonu
@@ -309,9 +431,9 @@ namespace OtoHasar
 
             _lblYeniDurum = new Label
             {
-                Text = "Araç seçip fotoğraf yükleyin.",
+                Text = "Marka, model ve plaka yazıp (veya kayıtlı araç seçip) fotoğraf yükleyin.",
                 Location = new Point(24, 232),
-                Size = new Size(980, 22),
+                Size = new Size(540, 22),
                 Font = fNormal,
                 ForeColor = Color.FromArgb(71, 85, 105)
             };
@@ -319,21 +441,30 @@ namespace OtoHasar
             _pbYeniGorsel = new PictureBox
             {
                 Location = new Point(24, 258),
-                Size = new Size(540, 385),
-                Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Bottom,
+                Size = new Size(490, 360),
+                Anchor = AnchorStyles.Top | AnchorStyles.Left,
                 BorderStyle = BorderStyle.FixedSingle,
                 BackColor = Color.White,
                 SizeMode = PictureBoxSizeMode.Zoom
             };
 
-            var lblHasar = new Label { Text = "Tespit Edilen Hasarlar", Location = new Point(582, 234), AutoSize = true, Font = fKalin };
+            var lblHasar = new Label
+            {
+                Text = "Tespit Edilen Hasarlar",
+                Location = new Point(530, 232),
+                AutoSize = true,
+                Font = fKalin,
+                Anchor = AnchorStyles.Top | AnchorStyles.Left
+            };
+
             _dgvYeniHasarlar = new DataGridView
             {
-                Location = new Point(582, 258),
-                Size = new Size(440, 385),
-                Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom,
+                Location = new Point(530, 258),
+                Size = new Size(375, 360),
+                Anchor = AnchorStyles.Top | AnchorStyles.Left,
                 ReadOnly = true,
                 AllowUserToAddRows = false,
+                RowHeadersVisible = false,
                 AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill,
                 BackgroundColor = Color.White,
                 Font = fNormal
@@ -346,6 +477,37 @@ namespace OtoHasar
                 _btnFotoSec, _btnAnalizEt, _lblYeniDurum,
                 _pbYeniGorsel, lblHasar, _dgvYeniHasarlar
             });
+        }
+
+        private void HasarTablosuStilAyarla(DataGridView grid)
+        {
+            if (grid.Columns.Count == 0) return;
+
+            if (grid.Columns["HasarID"] != null)
+            {
+                grid.Columns["HasarID"].HeaderText = "No";
+                grid.Columns["HasarID"].AutoSizeMode = DataGridViewAutoSizeColumnMode.None;
+                grid.Columns["HasarID"].Width = 42;
+            }
+
+            if (grid.Columns["HasarTuru"] != null)
+            {
+                grid.Columns["HasarTuru"].HeaderText = "Tür";
+                grid.Columns["HasarTuru"].FillWeight = 22;
+            }
+
+            if (grid.Columns["Konum"] != null)
+            {
+                grid.Columns["Konum"].HeaderText = "Konum";
+                grid.Columns["Konum"].FillWeight = 56;
+            }
+
+            if (grid.Columns["GuvenOrani"] != null)
+            {
+                grid.Columns["GuvenOrani"].HeaderText = "Güven";
+                grid.Columns["GuvenOrani"].FillWeight = 22;
+                grid.Columns["GuvenOrani"].DefaultCellStyle.Format = "0.00";
+            }
         }
 
         private static (Panel, Label) KartYap(string baslik, int x, int y, Font fSayi, Font fBaslik)
@@ -418,11 +580,21 @@ namespace OtoHasar
             _lblGecmisDurum = new Label
             {
                 Text = "Kayıtlar listeleniyor.",
-                Location = new Point(24, 88),
-                Size = new Size(980, 22),
+                Location = new Point(24, 86),
+                Size = new Size(860, 24),
                 Font = fNormal,
                 ForeColor = Color.FromArgb(71, 85, 105)
             };
+
+            _btnGorselMod = new Button
+            {
+                Text = "Orijinali Göster",
+                Location = new Point(890, 82),
+                Size = new Size(135, 26),
+                Font = fNormal,
+                Enabled = false
+            };
+            _btnGorselMod.Click += GorselModDegistir;
 
             _dgvGecmis = new DataGridView
             {
@@ -445,6 +617,7 @@ namespace OtoHasar
                 Size = new Size(575, 215),
                 ReadOnly = true,
                 AllowUserToAddRows = false,
+                RowHeadersVisible = false,
                 AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill,
                 BackgroundColor = Color.White,
                 Font = fNormal
@@ -462,7 +635,7 @@ namespace OtoHasar
             _pnlGecmis.Controls.AddRange(new Control[]
             {
                 lblBaslik, _txtAra, _btnAraTemizle, _btnAnalizSil, _btnGecmisTemizle, _btnRaporIndir, _btnYenile,
-                _lblGecmisDurum, _dgvGecmis, lblDetay, _dgvHasarDetay, _pbGecmisGorsel
+                _lblGecmisDurum, _dgvGecmis, lblDetay, _dgvHasarDetay, _pbGecmisGorsel, _btnGorselMod
             });
         }
 
@@ -653,7 +826,8 @@ namespace OtoHasar
 
             _btnKullaniciMenu.Text = $"{_aktifAdSoyad} v";
             _lblHosgeldin.Text = $"HOŞ GELDİNİZ, {_aktifAdSoyad.ToUpper(new CultureInfo("tr-TR"))}";
-            _lblYeniDurum.Text = "Araç seçip fotoğraf yükleyin.";
+            _lblYeniDurum.Text = "Marka, model ve plaka yazıp (veya kayıtlı araç seçip) fotoğraf yükleyin.";
+            SayfaDuzeniniUyarla();
         }
 
         private void OzetYukle()
@@ -716,12 +890,17 @@ namespace OtoHasar
             _aktifAdSoyad = string.Empty;
             _aktifRol = string.Empty;
             _secilenFotoYolu = null;
+            _aktifOrijinalGorselYolu = null;
+            _aktifIslenmisGorselYolu = null;
+            _orijinalGorselGosteriliyor = false;
             _gecmisTablo = null;
 
             _pbYeniGorsel.Image?.Dispose();
             _pbYeniGorsel.Image = null;
             _pbGecmisGorsel.Image?.Dispose();
             _pbGecmisGorsel.Image = null;
+            _btnGorselMod.Enabled = false;
+            _btnGorselMod.Text = "Orijinali Göster";
             _dgvGecmis.DataSource = null;
             _dgvHasarDetay.DataSource = null;
             _dgvYeniHasarlar.DataSource = null;
@@ -753,11 +932,95 @@ namespace OtoHasar
             }
         }
 
+        private int? AracBulVeyaEkle(SqlConnection baglanti, SqlTransaction tx, out string aracOzeti)
+        {
+            string marka = _txtMarka.Text.Trim();
+            string model = _txtModel.Text.Trim();
+            string plaka = PlakaBicimlendir(_txtPlaka.Text);
+
+            bool herhangiYazildi = !string.IsNullOrWhiteSpace(marka)
+                || !string.IsNullOrWhiteSpace(model)
+                || !string.IsNullOrWhiteSpace(plaka);
+
+            if (herhangiYazildi)
+            {
+                if (string.IsNullOrWhiteSpace(marka) || string.IsNullOrWhiteSpace(model) || string.IsNullOrWhiteSpace(plaka))
+                {
+                    MessageBox.Show("Marka, model ve plakanın tamamını girin.", "Uyarı", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    aracOzeti = string.Empty;
+                    return null;
+                }
+
+                const string bulSql = @"
+                    SELECT TOP 1 AracID
+                    FROM ARACLAR
+                    WHERE UPPER(LTRIM(RTRIM(Plaka))) = @Plaka
+                      AND (@AdminMi = 1 OR KullaniciID = @KullaniciID)
+                    ORDER BY AracID DESC;";
+
+                using (var bulCmd = new SqlCommand(bulSql, baglanti, tx))
+                {
+                    bulCmd.Parameters.AddWithValue("@Plaka", plaka);
+                    bulCmd.Parameters.AddWithValue("@AdminMi", AdminMi ? 1 : 0);
+                    bulCmd.Parameters.AddWithValue("@KullaniciID", _aktifKullaniciId);
+
+                    object? mevcutId = bulCmd.ExecuteScalar();
+                    if (mevcutId != null && mevcutId != DBNull.Value)
+                    {
+                        int id = Convert.ToInt32(mevcutId);
+
+                        const string guncelleSql = @"
+                            UPDATE ARACLAR
+                            SET Marka = @Marka, Model = @Model, Plaka = @Plaka
+                            WHERE AracID = @AracID;";
+
+                        using var guncelleCmd = new SqlCommand(guncelleSql, baglanti, tx);
+                        guncelleCmd.Parameters.AddWithValue("@Marka", marka);
+                        guncelleCmd.Parameters.AddWithValue("@Model", model);
+                        guncelleCmd.Parameters.AddWithValue("@Plaka", plaka);
+                        guncelleCmd.Parameters.AddWithValue("@AracID", id);
+                        guncelleCmd.ExecuteNonQuery();
+
+                        aracOzeti = $"{marka} {model} ({plaka})";
+                        return id;
+                    }
+                }
+
+                const string ekleSql = @"
+                    INSERT INTO ARACLAR (KullaniciID, Marka, Model, Plaka)
+                    VALUES (@KullaniciID, @Marka, @Model, @Plaka);
+                    SELECT CAST(SCOPE_IDENTITY() AS INT);";
+
+                int yeniId;
+                using (var ekleCmd = new SqlCommand(ekleSql, baglanti, tx))
+                {
+                    ekleCmd.Parameters.AddWithValue("@KullaniciID", _aktifKullaniciId);
+                    ekleCmd.Parameters.AddWithValue("@Marka", marka);
+                    ekleCmd.Parameters.AddWithValue("@Model", model);
+                    ekleCmd.Parameters.AddWithValue("@Plaka", plaka);
+                    yeniId = Convert.ToInt32(ekleCmd.ExecuteScalar());
+                }
+
+                aracOzeti = $"{marka} {model} ({plaka})";
+                return yeniId;
+            }
+
+            if (_cmbArac.SelectedValue == null)
+            {
+                MessageBox.Show("Marka, model ve plaka girin veya listeden bir araç seçin.", "Uyarı", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                aracOzeti = string.Empty;
+                return null;
+            }
+
+            aracOzeti = _cmbArac.Text;
+            return Convert.ToInt32(_cmbArac.SelectedValue);
+        }
+
         private void AracEkle(object? sender, EventArgs e)
         {
             string marka = _txtMarka.Text.Trim();
             string model = _txtModel.Text.Trim();
-            string plaka = _txtPlaka.Text.Trim().ToUpperInvariant();
+            string plaka = PlakaBicimlendir(_txtPlaka.Text);
 
             if (string.IsNullOrWhiteSpace(marka) || string.IsNullOrWhiteSpace(model) || string.IsNullOrWhiteSpace(plaka))
             {
@@ -809,9 +1072,9 @@ namespace OtoHasar
             }
         }
 
-        private static void GorselYukle(PictureBox kutu, string yol)
+        private static void GorselYukle(PictureBox kutu, string? yol)
         {
-            if (!File.Exists(yol))
+            if (string.IsNullOrWhiteSpace(yol) || !File.Exists(yol))
             {
                 kutu.Image?.Dispose();
                 kutu.Image = null;
@@ -826,49 +1089,128 @@ namespace OtoHasar
             kutu.Image = kopya;
         }
 
-        private void AnalizEt(object? sender, EventArgs e)
+        private List<(string Tur, string Konum, double Guven, float X, float Y, float W, float H)> YoloIleTespitEt(string gorselYolu)
         {
-            if (_cmbArac.SelectedValue == null)
+            string projeKlasoru = @"C:\Users\ilker\source\repos\OtoHasar\OtoHasar";
+            string betikYolu = Path.Combine(projeKlasoru, "yolo_analiz.py");
+            string modelYolu = Path.Combine(projeKlasoru, "trained.pt");
+
+            var psi = new ProcessStartInfo
             {
-                MessageBox.Show("Bir araç seçin.", "Uyarı", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                return;
+                FileName = "python",
+                Arguments = $"\"{betikYolu}\" \"{gorselYolu}\" \"{modelYolu}\" 0.25",
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                StandardOutputEncoding = Encoding.UTF8
+            };
+
+            using var proc = Process.Start(psi)!;
+            string cikti = proc.StandardOutput.ReadToEnd();
+            proc.WaitForExit();
+
+            var liste = new List<(string Tur, string Konum, double Guven, float X, float Y, float W, float H)>();
+            if (string.IsNullOrWhiteSpace(cikti))
+                return liste;
+
+            var ham = JsonSerializer.Deserialize<List<YoloTespit>>(cikti);
+            if (ham == null)
+                return liste;
+
+            foreach (var item in ham)
+            {
+                liste.Add((
+                    string.IsNullOrWhiteSpace(item.tur) ? "Tespit" : item.tur,
+                    string.IsNullOrWhiteSpace(item.konum) ? "Görsel Bölgesi" : item.konum,
+                    item.guven,
+                    item.x,
+                    item.y,
+                    item.w,
+                    item.h
+                ));
             }
 
+            return liste;
+        }
+
+        private async void AnalizEt(object? sender, EventArgs e)
+        {
             if (string.IsNullOrEmpty(_secilenFotoYolu) || !File.Exists(_secilenFotoYolu))
             {
                 MessageBox.Show("Geçerli bir fotoğraf seçin.", "Uyarı", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
 
+            _txtPlaka.Text = PlakaBicimlendir(_txtPlaka.Text);
+
+            string marka = _txtMarka.Text.Trim();
+            string model = _txtModel.Text.Trim();
+            string plaka = _txtPlaka.Text;
+
+            bool herhangiYazildi = !string.IsNullOrWhiteSpace(marka)
+                || !string.IsNullOrWhiteSpace(model)
+                || !string.IsNullOrWhiteSpace(plaka);
+
+            if (herhangiYazildi && (string.IsNullOrWhiteSpace(marka) || string.IsNullOrWhiteSpace(model) || string.IsNullOrWhiteSpace(plaka)))
+            {
+                MessageBox.Show("Marka, model ve plakanın tamamını girin.", "Uyarı", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
+            if (!herhangiYazildi && _cmbArac.SelectedValue == null)
+            {
+                MessageBox.Show("Marka, model ve plaka girin veya listeden bir araç seçin.", "Uyarı", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
+            string fotoYolu = _secilenFotoYolu;
+            AnalizKontrolleriniKilitle(true);
+            _lblYeniDurum.Text = "YOLO modeli analiz yapıyor...";
+
             try
             {
-                int aracId = Convert.ToInt32(_cmbArac.SelectedValue);
-                string aracYazi = _cmbArac.Text;
+                var tespitListe = await Task.Run(() => YoloIleTespitEt(fotoYolu));
+                var tespitler = tespitListe.ToArray();
 
-                using var fs = new FileStream(_secilenFotoYolu, FileMode.Open, FileAccess.Read);
+                using var fs = new FileStream(fotoYolu, FileMode.Open, FileAccess.Read);
                 using var orijinal = Image.FromStream(fs);
                 var islenmis = new Bitmap(orijinal);
 
-                var tespitler = new[]
-                {
-                    (Tur: "Çizik", Konum: "Ön Tampon / Çamurluk", Guven: 0.87,
-                     X: islenmis.Width * 0.25f, Y: islenmis.Height * 0.35f, W: islenmis.Width * 0.28f, H: islenmis.Height * 0.24f),
-                    (Tur: "Göçük", Konum: "Sol Ön Kapı", Guven: 0.81,
-                     X: islenmis.Width * 0.10f, Y: islenmis.Height * 0.38f, W: islenmis.Width * 0.14f, H: islenmis.Height * 0.22f)
-                };
-
                 float kalinlik = Math.Max(3f, islenmis.Width / 250f);
-                float yaziBoyut = Math.Max(12f, islenmis.Width / 65f);
+                float yaziBoyut = Math.Max(11f, islenmis.Width / 85f);
 
                 using (var g = Graphics.FromImage(islenmis))
-                using (var kalem = new Pen(Color.Red, kalinlik))
-                using (var font = new Font("Segoe UI", yaziBoyut, FontStyle.Bold))
-                using (var firca = new SolidBrush(Color.Red))
                 {
+                    g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                    g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
+
+                    using var kalem = new Pen(Color.FromArgb(230, 220, 38, 38), kalinlik);
+                    using var font = new Font("Segoe UI", yaziBoyut, FontStyle.Bold);
+                    using var arkaPlanFirca = new SolidBrush(Color.FromArgb(205, 15, 23, 42));
+                    using var yaziFirca = new SolidBrush(Color.White);
+
                     foreach (var t in tespitler)
                     {
                         g.DrawRectangle(kalem, t.X, t.Y, t.W, t.H);
-                        g.DrawString($"{t.Tur} ({t.Guven:0.00})", font, firca, t.X, Math.Max(5f, t.Y - (yaziBoyut + 8f)));
+
+                        string etiket = $"{t.Tur} ({t.Guven:0.00})";
+                        SizeF olcu = g.MeasureString(etiket, font);
+
+                        float dolguX = Math.Max(4f, yaziBoyut * 0.35f);
+                        float dolguY = Math.Max(2f, yaziBoyut * 0.20f);
+                        float kutuW = olcu.Width + (dolguX * 2f);
+                        float kutuH = olcu.Height + (dolguY * 2f);
+
+                        float etiketX = Math.Max(4f, Math.Min(t.X, islenmis.Width - kutuW - 4f));
+                        float etiketY = t.Y - kutuH - 3f;
+                        if (etiketY < 4f)
+                        {
+                            etiketY = Math.Min(islenmis.Height - kutuH - 4f, t.Y + 4f);
+                        }
+
+                        g.FillRectangle(arkaPlanFirca, etiketX, etiketY, kutuW, kutuH);
+                        g.DrawString(etiket, font, yaziFirca, etiketX + dolguX, etiketY + dolguY);
                     }
                 }
 
@@ -885,6 +1227,13 @@ namespace OtoHasar
                 baglanti.Open();
                 using var tx = baglanti.BeginTransaction();
 
+                int? aracId = AracBulVeyaEkle(baglanti, tx, out string aracYazi);
+                if (!aracId.HasValue)
+                {
+                    tx.Rollback();
+                    return;
+                }
+
                 const string analizSql = @"
                     INSERT INTO ANALIZLER (KullaniciID, AracID, Tarih, GorselYolu, IslenmisGorselYolu, ToplamHasar)
                     VALUES (@KullaniciID, @AracID, GETDATE(), @GorselYolu, @IslenmisGorselYolu, @ToplamHasar);
@@ -894,8 +1243,8 @@ namespace OtoHasar
                 using (var cmd = new SqlCommand(analizSql, baglanti, tx))
                 {
                     cmd.Parameters.AddWithValue("@KullaniciID", _aktifKullaniciId);
-                    cmd.Parameters.AddWithValue("@AracID", aracId);
-                    cmd.Parameters.AddWithValue("@GorselYolu", _secilenFotoYolu);
+                    cmd.Parameters.AddWithValue("@AracID", aracId.Value);
+                    cmd.Parameters.AddWithValue("@GorselYolu", fotoYolu);
                     cmd.Parameters.AddWithValue("@IslenmisGorselYolu", ciktiYolu);
                     cmd.Parameters.AddWithValue("@ToplamHasar", tespitler.Length);
                     yeniAnalizId = Convert.ToInt32(cmd.ExecuteScalar());
@@ -922,6 +1271,10 @@ namespace OtoHasar
                 tx.Commit();
                 LogKaydet("ANALIZ_KAYDET", $"Analiz #{yeniAnalizId} kaydedildi ({aracYazi}).");
 
+                _txtMarka.Clear();
+                _txtModel.Clear();
+                _txtPlaka.Clear();
+
                 var dtHasar = new DataTable();
                 dtHasar.Columns.Add("HasarID", typeof(int));
                 dtHasar.Columns.Add("HasarTuru", typeof(string));
@@ -932,14 +1285,21 @@ namespace OtoHasar
                     dtHasar.Rows.Add(i + 1, tespitler[i].Tur, tespitler[i].Konum, tespitler[i].Guven);
                 }
                 _dgvYeniHasarlar.DataSource = dtHasar;
+                HasarTablosuStilAyarla(_dgvYeniHasarlar);
 
+                AraclariYukle(aracId.Value);
                 OzetYukle();
                 GecmisYukle();
-                _lblYeniDurum.Text = $"Analiz #{yeniAnalizId} kaydedildi ({tespitler.Length} hasar).";
+                _lblYeniDurum.Text = $"Analiz #{yeniAnalizId} kaydedildi ({aracYazi}, {tespitler.Length} hasar).";
             }
             catch (Exception ex)
             {
+                _lblYeniDurum.Text = "Analiz sırasında hata oluştu.";
                 MessageBox.Show("Hata: " + ex.Message, "Hata", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+            finally
+            {
+                AnalizKontrolleriniKilitle(false);
             }
         }
 
@@ -1019,7 +1379,7 @@ namespace OtoHasar
             }
         }
 
-        private void GecmisTemizle(object? sender, EventArgs e)
+private void GecmisTemizle(object? sender, EventArgs e)
         {
             if (!AdminMi)
             {
@@ -1027,7 +1387,7 @@ namespace OtoHasar
                 return;
             }
 
-            if (MessageBox.Show("Tüm analiz geçmişi silinsin mi?", "Onay", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
+            if (MessageBox.Show("Tüm analiz geçmişi ve araç listesi silinsin mi?", "Onay", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
             {
                 return;
             }
@@ -1041,22 +1401,28 @@ namespace OtoHasar
                 const string sql = @"
                     DELETE FROM HASARLAR;
                     DELETE FROM ANALIZLER;
+                    DELETE FROM ARACLAR;
                     DBCC CHECKIDENT ('HASARLAR', RESEED, 0);
-                    DBCC CHECKIDENT ('ANALIZLER', RESEED, 0);";
+                    DBCC CHECKIDENT ('ANALIZLER', RESEED, 0);
+                    DBCC CHECKIDENT ('ARACLAR', RESEED, 0);";
 
                 using var cmd = new SqlCommand(sql, baglanti, tx);
                 cmd.ExecuteNonQuery();
                 tx.Commit();
 
-                LogKaydet("GECMIS_TEMIZLE", "Tüm analiz geçmişi temizlendi.");
+                LogKaydet("GECMIS_TEMIZLE", "Tüm analiz geçmişi ve araç listesi temizlendi.");
 
                 _pbGecmisGorsel.Image?.Dispose();
                 _pbGecmisGorsel.Image = null;
                 _gecmisTablo = null;
                 _dgvGecmis.DataSource = null;
                 _dgvHasarDetay.DataSource = null;
+                _cmbArac.DataSource = null;
+                _cmbArac.Items.Clear();
+
+                AraclariYukle();
                 OzetYukle();
-                _lblGecmisDurum.Text = "Geçmiş temizlendi.";
+                _lblGecmisDurum.Text = "Geçmiş ve araç listesi temizlendi.";
             }
             catch (Exception ex)
             {
@@ -1255,7 +1621,7 @@ namespace OtoHasar
                 ? @"
                     SELECT
                         a.AnalizID, ar.Plaka, ar.Marka + ' ' + ar.Model AS Arac,
-                        k.KullaniciAdi AS Ekleyen, a.Tarih, a.ToplamHasar, a.IslenmisGorselYolu
+                        k.KullaniciAdi AS Ekleyen, a.Tarih, a.ToplamHasar, a.GorselYolu, a.IslenmisGorselYolu
                     FROM ANALIZLER a
                     INNER JOIN ARACLAR ar ON a.AracID = ar.AracID
                     INNER JOIN KULLANICILAR k ON a.KullaniciID = k.KullaniciID
@@ -1263,7 +1629,7 @@ namespace OtoHasar
                 : @"
                     SELECT
                         a.AnalizID, ar.Plaka, ar.Marka + ' ' + ar.Model AS Arac,
-                        k.KullaniciAdi AS Ekleyen, a.Tarih, a.ToplamHasar, a.IslenmisGorselYolu
+                        k.KullaniciAdi AS Ekleyen, a.Tarih, a.ToplamHasar, a.GorselYolu, a.IslenmisGorselYolu
                     FROM ANALIZLER a
                     INNER JOIN ARACLAR ar ON a.AracID = ar.AracID
                     INNER JOIN KULLANICILAR k ON a.KullaniciID = k.KullaniciID
@@ -1298,6 +1664,11 @@ namespace OtoHasar
 
             _dgvGecmis.DataSource = dv;
 
+            if (_dgvGecmis.Columns["GorselYolu"] != null)
+            {
+                _dgvGecmis.Columns["GorselYolu"].Visible = false;
+            }
+
             if (_dgvGecmis.Columns["IslenmisGorselYolu"] != null)
             {
                 _dgvGecmis.Columns["IslenmisGorselYolu"].Visible = false;
@@ -1308,6 +1679,9 @@ namespace OtoHasar
                 _dgvHasarDetay.DataSource = null;
                 _pbGecmisGorsel.Image?.Dispose();
                 _pbGecmisGorsel.Image = null;
+                _aktifOrijinalGorselYolu = null;
+                _aktifIslenmisGorselYolu = null;
+                _btnGorselMod.Enabled = false;
             }
         }
 
@@ -1315,20 +1689,65 @@ namespace OtoHasar
         {
             if (_dgvGecmis.CurrentRow == null) return;
 
-            if (int.TryParse(_dgvGecmis.CurrentRow.Cells["AnalizID"]?.Value?.ToString(), out int analizId))
+            int analizId = 0;
+            int.TryParse(_dgvGecmis.CurrentRow.Cells["AnalizID"]?.Value?.ToString(), out analizId);
+
+            string ozetMetni = analizId > 0 ? HasarDetayYukle(analizId) : "Hasar kaydı bulunamadı.";
+
+            _aktifOrijinalGorselYolu = _dgvGecmis.CurrentRow.Cells["GorselYolu"]?.Value?.ToString();
+            _aktifIslenmisGorselYolu = _dgvGecmis.CurrentRow.Cells["IslenmisGorselYolu"]?.Value?.ToString();
+            _orijinalGorselGosteriliyor = false;
+
+            bool orijinalVar = !string.IsNullOrWhiteSpace(_aktifOrijinalGorselYolu) && File.Exists(_aktifOrijinalGorselYolu);
+            bool islenmisVar = !string.IsNullOrWhiteSpace(_aktifIslenmisGorselYolu) && File.Exists(_aktifIslenmisGorselYolu);
+
+            _btnGorselMod.Enabled = orijinalVar && islenmisVar;
+            _btnGorselMod.Text = "Orijinali Göster";
+
+            if (islenmisVar)
             {
-                HasarDetayYukle(analizId);
+                GorselYukle(_pbGecmisGorsel, _aktifIslenmisGorselYolu);
+            }
+            else if (orijinalVar)
+            {
+                GorselYukle(_pbGecmisGorsel, _aktifOrijinalGorselYolu);
+                _orijinalGorselGosteriliyor = true;
+                _btnGorselMod.Text = "İşleneni Göster";
+            }
+            else
+            {
+                GorselYukle(_pbGecmisGorsel, null);
             }
 
-            string? yol = _dgvGecmis.CurrentRow.Cells["IslenmisGorselYolu"]?.Value?.ToString();
-            if (!string.IsNullOrWhiteSpace(yol) && File.Exists(yol))
+            if (analizId > 0)
             {
-                GorselYukle(_pbGecmisGorsel, yol);
-                _lblGecmisDurum.Text = $"Analiz #{analizId}";
+                _lblGecmisDurum.Text = $"Analiz #{analizId} — {ozetMetni}";
             }
         }
 
-        private void HasarDetayYukle(int analizId)
+        private void GorselModDegistir(object? sender, EventArgs e)
+        {
+            bool orijinalVar = !string.IsNullOrWhiteSpace(_aktifOrijinalGorselYolu) && File.Exists(_aktifOrijinalGorselYolu);
+            bool islenmisVar = !string.IsNullOrWhiteSpace(_aktifIslenmisGorselYolu) && File.Exists(_aktifIslenmisGorselYolu);
+
+            if (!orijinalVar || !islenmisVar)
+                return;
+
+            _orijinalGorselGosteriliyor = !_orijinalGorselGosteriliyor;
+
+            if (_orijinalGorselGosteriliyor)
+            {
+                GorselYukle(_pbGecmisGorsel, _aktifOrijinalGorselYolu);
+                _btnGorselMod.Text = "İşleneni Göster";
+            }
+            else
+            {
+                GorselYukle(_pbGecmisGorsel, _aktifIslenmisGorselYolu);
+                _btnGorselMod.Text = "Orijinali Göster";
+            }
+        }
+
+        private string HasarDetayYukle(int analizId)
         {
             using var baglanti = new SqlConnection(_baglantiCumlesi);
             const string sql = "SELECT HasarTuru, Konum, GuvenOrani FROM HASARLAR WHERE AnalizID = @AnalizID ORDER BY HasarID ASC;";
@@ -1349,6 +1768,19 @@ namespace OtoHasar
             }
 
             _dgvHasarDetay.DataSource = dt;
+            HasarTablosuStilAyarla(_dgvHasarDetay);
+
+            if (dt.Rows.Count == 0)
+                return "Hasar tespit edilmedi";
+
+            var gruplar = dt.AsEnumerable()
+                .Select(r => r["HasarTuru"]?.ToString()?.Trim())
+                .Where(t => !string.IsNullOrWhiteSpace(t))
+                .GroupBy(t => t!)
+                .Select(g => $"{g.Count()} {g.Key}");
+
+            string ozet = string.Join(", ", gruplar);
+            return string.IsNullOrWhiteSpace(ozet) ? $"{dt.Rows.Count} hasar" : ozet;
         }
     }
 
