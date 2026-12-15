@@ -10,14 +10,13 @@ using System.Text;
 using System.Text.Json;
 using System.Threading.Tasks;
 using System.Windows.Forms;
-using Microsoft.Data.SqlClient;
+using Microsoft.Data.Sqlite;
 
 namespace OtoHasar
 {
     public partial class Form1 : Form
     {
-        private readonly string _baglantiCumlesi =
-            @"Server=.\SQLEXPRESS;Database=OtoHasarDB;Trusted_Connection=True;TrustServerCertificate=True;";
+        private readonly string _baglantiCumlesi = Veritabani.BaglantiCumlesi;
 
         private int _aktifKullaniciId = 0;
         private string _aktifKullaniciAdi = string.Empty;
@@ -101,7 +100,7 @@ namespace OtoHasar
             public int EskiId { get; init; }
             public int KullaniciId { get; init; }
             public int AracId { get; init; }
-            public DateTime Tarih { get; init; }
+            public string Tarih { get; init; } = string.Empty;
             public string GorselYolu { get; init; } = string.Empty;
             public string? IslenmisGorselYolu { get; init; }
             public int ToplamHasar { get; init; }
@@ -124,6 +123,23 @@ namespace OtoHasar
             InitializeComponent();
             EkranlariHazirla();
             this.Shown += Form1_Shown;
+        }
+
+        private static DataTable SorguTabloGetir(string sql, params (string Ad, object? Deger)[] parametreler)
+        {
+            using var baglanti = new SqliteConnection(Veritabani.BaglantiCumlesi);
+            baglanti.Open();
+
+            using var cmd = new SqliteCommand(sql, baglanti);
+            foreach (var (ad, deger) in parametreler)
+            {
+                cmd.Parameters.AddWithValue(ad, deger ?? DBNull.Value);
+            }
+
+            using var reader = cmd.ExecuteReader();
+            var dt = new DataTable();
+            dt.Load(reader);
+            return dt;
         }
 
         private void EkranlariHazirla()
@@ -283,7 +299,6 @@ namespace OtoHasar
             int sagPay = 24;
             int altPay = 24;
 
-            // Ana Sayfa düzeni
             if (_pnlAnaSayfa != null && _pbYeniGorsel != null && _dgvYeniHasarlar != null)
             {
                 int w = Math.Max(820, _pnlAnaSayfa.ClientSize.Width);
@@ -308,7 +323,6 @@ namespace OtoHasar
                 _dgvYeniHasarlar.SetBounds(tabloSol, altY, tabloGenislik, altYukseklik);
             }
 
-            // Geçmiş ekranı düzeni
             if (_pnlGecmis != null && _dgvGecmis != null && _dgvHasarDetay != null && _pbGecmisGorsel != null)
             {
                 int w = Math.Max(820, _pnlGecmis.ClientSize.Width);
@@ -393,7 +407,6 @@ namespace OtoHasar
             _lblToplamHasar = s2;
             _lblToplamArac = s3;
 
-            // Araç seçimi ve doğrudan marka/model/plaka giriş satırı
             var lblArac = new Label { Text = "Araç:", Location = new Point(24, 162), AutoSize = true, Font = fNormal };
             _cmbArac = new ComboBox
             {
@@ -408,11 +421,9 @@ namespace OtoHasar
             _txtPlaka = new TextBox { PlaceholderText = "Plaka", Location = new Point(562, 158), Size = new Size(135, 28), Font = fNormal };
             _txtPlaka.Leave += (s, e) => _txtPlaka.Text = PlakaBicimlendir(_txtPlaka.Text);
 
-            // Gizli tutuldu; artık Analiz Et doğrudan marka/model/plakayı kaydeder
             _btnAracEkle = new Button { Text = "Araç Ekle", Location = new Point(705, 157), Size = new Size(95, 30), Font = fNormal, Visible = false };
             _btnAracEkle.Click += AracEkle;
 
-            // Fotoğraf seçme ve analiz butonu
             _btnFotoSec = new Button { Text = "Fotoğraf Seç", Location = new Point(24, 196), Size = new Size(115, 30), Font = fNormal };
             _btnFotoSec.Click += FotoSec;
 
@@ -723,7 +734,7 @@ namespace OtoHasar
 
             try
             {
-                using var baglanti = new SqlConnection(_baglantiCumlesi);
+                using var baglanti = new SqliteConnection(_baglantiCumlesi);
                 baglanti.Open();
 
                 const string sql = @"
@@ -731,7 +742,7 @@ namespace OtoHasar
                     SET Sifre = @YeniSifre
                     WHERE KullaniciID = @KullaniciID AND Sifre = @EskiSifre;";
 
-                using var cmd = new SqlCommand(sql, baglanti);
+                using var cmd = new SqliteCommand(sql, baglanti);
                 cmd.Parameters.AddWithValue("@YeniSifre", yeni);
                 cmd.Parameters.AddWithValue("@KullaniciID", _aktifKullaniciId);
                 cmd.Parameters.AddWithValue("@EskiSifre", eski);
@@ -758,14 +769,14 @@ namespace OtoHasar
         {
             try
             {
-                using var baglanti = new SqlConnection(_baglantiCumlesi);
+                using var baglanti = new SqliteConnection(_baglantiCumlesi);
                 baglanti.Open();
 
                 const string sql = @"
                     INSERT INTO ISLEM_LOGLARI (KullaniciID, KullaniciAdi, Rol, IslemTuru, Detay, Tarih)
-                    VALUES (@KullaniciID, @KullaniciAdi, @Rol, @IslemTuru, @Detay, GETDATE());";
+                    VALUES (@KullaniciID, @KullaniciAdi, @Rol, @IslemTuru, @Detay, @Tarih);";
 
-                using var cmd = new SqlCommand(sql, baglanti);
+                using var cmd = new SqliteCommand(sql, baglanti);
                 int? idVal = kullaniciId ?? (_aktifKullaniciId > 0 ? _aktifKullaniciId : null);
                 string? kadiVal = kullaniciAdi ?? (string.IsNullOrWhiteSpace(_aktifKullaniciAdi) ? null : _aktifKullaniciAdi);
                 string? rolVal = rol ?? (string.IsNullOrWhiteSpace(_aktifRol) ? null : _aktifRol);
@@ -775,6 +786,7 @@ namespace OtoHasar
                 cmd.Parameters.AddWithValue("@Rol", (object?)rolVal ?? DBNull.Value);
                 cmd.Parameters.AddWithValue("@IslemTuru", islemTuru);
                 cmd.Parameters.AddWithValue("@Detay", detay);
+                cmd.Parameters.AddWithValue("@Tarih", DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"));
                 cmd.ExecuteNonQuery();
             }
             catch
@@ -832,14 +844,14 @@ namespace OtoHasar
 
         private void OzetYukle()
         {
-            using var baglanti = new SqlConnection(_baglantiCumlesi);
+            using var baglanti = new SqliteConnection(_baglantiCumlesi);
             baglanti.Open();
 
             string analizSql = AdminMi
-                ? "SELECT COUNT(*), ISNULL(SUM(ToplamHasar), 0) FROM ANALIZLER;"
-                : "SELECT COUNT(*), ISNULL(SUM(ToplamHasar), 0) FROM ANALIZLER WHERE KullaniciID = @KullaniciID;";
+                ? "SELECT COUNT(*), COALESCE(SUM(ToplamHasar), 0) FROM ANALIZLER;"
+                : "SELECT COUNT(*), COALESCE(SUM(ToplamHasar), 0) FROM ANALIZLER WHERE KullaniciID = @KullaniciID;";
 
-            using (var cmd = new SqlCommand(analizSql, baglanti))
+            using (var cmd = new SqliteCommand(analizSql, baglanti))
             {
                 if (!AdminMi)
                 {
@@ -849,8 +861,8 @@ namespace OtoHasar
                 using var dr = cmd.ExecuteReader();
                 if (dr.Read())
                 {
-                    _lblToplamAnaliz.Text = dr.GetInt32(0).ToString();
-                    _lblToplamHasar.Text = dr.GetInt32(1).ToString();
+                    _lblToplamAnaliz.Text = Convert.ToInt32(dr.GetValue(0)).ToString();
+                    _lblToplamHasar.Text = Convert.ToInt32(dr.GetValue(1)).ToString();
                 }
             }
 
@@ -858,7 +870,7 @@ namespace OtoHasar
                 ? "SELECT COUNT(DISTINCT AracID) FROM ANALIZLER;"
                 : "SELECT COUNT(DISTINCT AracID) FROM ANALIZLER WHERE KullaniciID = @KullaniciID;";
 
-            using (var cmd = new SqlCommand(aracSql, baglanti))
+            using (var cmd = new SqliteCommand(aracSql, baglanti))
             {
                 if (!AdminMi)
                 {
@@ -910,17 +922,13 @@ namespace OtoHasar
 
         private void AraclariYukle(int? seciliId = null)
         {
-            using var baglanti = new SqlConnection(_baglantiCumlesi);
             string sql = AdminMi
-                ? "SELECT AracID, Marka + ' ' + Model + ' (' + Plaka + ')' AS AracBilgi FROM ARACLAR ORDER BY AracID DESC"
-                : "SELECT AracID, Marka + ' ' + Model + ' (' + Plaka + ')' AS AracBilgi FROM ARACLAR WHERE KullaniciID = @KullaniciID ORDER BY AracID DESC";
+                ? "SELECT AracID, (Marka || ' ' || Model || ' (' || Plaka || ')') AS AracBilgi FROM ARACLAR ORDER BY AracID DESC;"
+                : "SELECT AracID, (Marka || ' ' || Model || ' (' || Plaka || ')') AS AracBilgi FROM ARACLAR WHERE KullaniciID = @KullaniciID ORDER BY AracID DESC;";
 
-            using var cmd = new SqlCommand(sql, baglanti);
-            if (!AdminMi) cmd.Parameters.AddWithValue("@KullaniciID", _aktifKullaniciId);
-
-            using var da = new SqlDataAdapter(cmd);
-            var dt = new DataTable();
-            da.Fill(dt);
+            var dt = AdminMi
+                ? SorguTabloGetir(sql)
+                : SorguTabloGetir(sql, ("@KullaniciID", _aktifKullaniciId));
 
             _cmbArac.DisplayMember = "AracBilgi";
             _cmbArac.ValueMember = "AracID";
@@ -932,7 +940,7 @@ namespace OtoHasar
             }
         }
 
-        private int? AracBulVeyaEkle(SqlConnection baglanti, SqlTransaction tx, out string aracOzeti)
+        private int? AracBulVeyaEkle(SqliteConnection baglanti, SqliteTransaction tx, out string aracOzeti)
         {
             string marka = _txtMarka.Text.Trim();
             string model = _txtModel.Text.Trim();
@@ -952,13 +960,14 @@ namespace OtoHasar
                 }
 
                 const string bulSql = @"
-                    SELECT TOP 1 AracID
+                    SELECT AracID
                     FROM ARACLAR
-                    WHERE UPPER(LTRIM(RTRIM(Plaka))) = @Plaka
+                    WHERE UPPER(TRIM(Plaka)) = @Plaka
                       AND (@AdminMi = 1 OR KullaniciID = @KullaniciID)
-                    ORDER BY AracID DESC;";
+                    ORDER BY AracID DESC
+                    LIMIT 1;";
 
-                using (var bulCmd = new SqlCommand(bulSql, baglanti, tx))
+                using (var bulCmd = new SqliteCommand(bulSql, baglanti, tx))
                 {
                     bulCmd.Parameters.AddWithValue("@Plaka", plaka);
                     bulCmd.Parameters.AddWithValue("@AdminMi", AdminMi ? 1 : 0);
@@ -974,7 +983,7 @@ namespace OtoHasar
                             SET Marka = @Marka, Model = @Model, Plaka = @Plaka
                             WHERE AracID = @AracID;";
 
-                        using var guncelleCmd = new SqlCommand(guncelleSql, baglanti, tx);
+                        using var guncelleCmd = new SqliteCommand(guncelleSql, baglanti, tx);
                         guncelleCmd.Parameters.AddWithValue("@Marka", marka);
                         guncelleCmd.Parameters.AddWithValue("@Model", model);
                         guncelleCmd.Parameters.AddWithValue("@Plaka", plaka);
@@ -989,10 +998,10 @@ namespace OtoHasar
                 const string ekleSql = @"
                     INSERT INTO ARACLAR (KullaniciID, Marka, Model, Plaka)
                     VALUES (@KullaniciID, @Marka, @Model, @Plaka);
-                    SELECT CAST(SCOPE_IDENTITY() AS INT);";
+                    SELECT last_insert_rowid();";
 
                 int yeniId;
-                using (var ekleCmd = new SqlCommand(ekleSql, baglanti, tx))
+                using (var ekleCmd = new SqliteCommand(ekleSql, baglanti, tx))
                 {
                     ekleCmd.Parameters.AddWithValue("@KullaniciID", _aktifKullaniciId);
                     ekleCmd.Parameters.AddWithValue("@Marka", marka);
@@ -1030,15 +1039,15 @@ namespace OtoHasar
 
             try
             {
-                using var baglanti = new SqlConnection(_baglantiCumlesi);
+                using var baglanti = new SqliteConnection(_baglantiCumlesi);
                 baglanti.Open();
 
                 const string sql = @"
                     INSERT INTO ARACLAR (KullaniciID, Marka, Model, Plaka)
                     VALUES (@KullaniciID, @Marka, @Model, @Plaka);
-                    SELECT SCOPE_IDENTITY();";
+                    SELECT last_insert_rowid();";
 
-                using var cmd = new SqlCommand(sql, baglanti);
+                using var cmd = new SqliteCommand(sql, baglanti);
                 cmd.Parameters.AddWithValue("@KullaniciID", _aktifKullaniciId);
                 cmd.Parameters.AddWithValue("@Marka", marka);
                 cmd.Parameters.AddWithValue("@Model", model);
@@ -1091,7 +1100,7 @@ namespace OtoHasar
 
         private List<(string Tur, string Konum, double Guven, float X, float Y, float W, float H)> YoloIleTespitEt(string gorselYolu)
         {
-            string projeKlasoru = @"C:\Users\ilker\source\repos\OtoHasar\OtoHasar";
+            string projeKlasoru = AppDomain.CurrentDomain.BaseDirectory;
             string betikYolu = Path.Combine(projeKlasoru, "yolo_analiz.py");
             string modelYolu = Path.Combine(projeKlasoru, "trained.pt");
 
@@ -1223,7 +1232,7 @@ namespace OtoHasar
                 islenmis.Save(ciktiYolu);
                 islenmis.Dispose();
 
-                using var baglanti = new SqlConnection(_baglantiCumlesi);
+                using var baglanti = new SqliteConnection(_baglantiCumlesi);
                 baglanti.Open();
                 using var tx = baglanti.BeginTransaction();
 
@@ -1236,14 +1245,15 @@ namespace OtoHasar
 
                 const string analizSql = @"
                     INSERT INTO ANALIZLER (KullaniciID, AracID, Tarih, GorselYolu, IslenmisGorselYolu, ToplamHasar)
-                    VALUES (@KullaniciID, @AracID, GETDATE(), @GorselYolu, @IslenmisGorselYolu, @ToplamHasar);
-                    SELECT SCOPE_IDENTITY();";
+                    VALUES (@KullaniciID, @AracID, @Tarih, @GorselYolu, @IslenmisGorselYolu, @ToplamHasar);
+                    SELECT last_insert_rowid();";
 
                 int yeniAnalizId;
-                using (var cmd = new SqlCommand(analizSql, baglanti, tx))
+                using (var cmd = new SqliteCommand(analizSql, baglanti, tx))
                 {
                     cmd.Parameters.AddWithValue("@KullaniciID", _aktifKullaniciId);
                     cmd.Parameters.AddWithValue("@AracID", aracId.Value);
+                    cmd.Parameters.AddWithValue("@Tarih", DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"));
                     cmd.Parameters.AddWithValue("@GorselYolu", fotoYolu);
                     cmd.Parameters.AddWithValue("@IslenmisGorselYolu", ciktiYolu);
                     cmd.Parameters.AddWithValue("@ToplamHasar", tespitler.Length);
@@ -1256,7 +1266,7 @@ namespace OtoHasar
 
                 foreach (var t in tespitler)
                 {
-                    using var cmd = new SqlCommand(hasarSql, baglanti, tx);
+                    using var cmd = new SqliteCommand(hasarSql, baglanti, tx);
                     cmd.Parameters.AddWithValue("@AnalizID", yeniAnalizId);
                     cmd.Parameters.AddWithValue("@HasarTuru", t.Tur);
                     cmd.Parameters.AddWithValue("@Konum", t.Konum);
@@ -1331,18 +1341,18 @@ namespace OtoHasar
 
             try
             {
-                using var baglanti = new SqlConnection(_baglantiCumlesi);
+                using var baglanti = new SqliteConnection(_baglantiCumlesi);
                 baglanti.Open();
                 using var tx = baglanti.BeginTransaction();
 
-                using (var cmd = new SqlCommand("DELETE FROM HASARLAR WHERE AnalizID = @AnalizID", baglanti, tx))
+                using (var cmd = new SqliteCommand("DELETE FROM HASARLAR WHERE AnalizID = @AnalizID;", baglanti, tx))
                 {
                     cmd.Parameters.AddWithValue("@AnalizID", analizId);
                     cmd.ExecuteNonQuery();
                 }
 
                 int silinen;
-                using (var cmd = new SqlCommand("DELETE FROM ANALIZLER WHERE AnalizID = @AnalizID", baglanti, tx))
+                using (var cmd = new SqliteCommand("DELETE FROM ANALIZLER WHERE AnalizID = @AnalizID;", baglanti, tx))
                 {
                     cmd.Parameters.AddWithValue("@AnalizID", analizId);
                     silinen = cmd.ExecuteNonQuery();
@@ -1379,7 +1389,7 @@ namespace OtoHasar
             }
         }
 
-private void GecmisTemizle(object? sender, EventArgs e)
+        private void GecmisTemizle(object? sender, EventArgs e)
         {
             if (!AdminMi)
             {
@@ -1394,7 +1404,7 @@ private void GecmisTemizle(object? sender, EventArgs e)
 
             try
             {
-                using var baglanti = new SqlConnection(_baglantiCumlesi);
+                using var baglanti = new SqliteConnection(_baglantiCumlesi);
                 baglanti.Open();
                 using var tx = baglanti.BeginTransaction();
 
@@ -1402,12 +1412,13 @@ private void GecmisTemizle(object? sender, EventArgs e)
                     DELETE FROM HASARLAR;
                     DELETE FROM ANALIZLER;
                     DELETE FROM ARACLAR;
-                    DBCC CHECKIDENT ('HASARLAR', RESEED, 0);
-                    DBCC CHECKIDENT ('ANALIZLER', RESEED, 0);
-                    DBCC CHECKIDENT ('ARACLAR', RESEED, 0);";
+                    DELETE FROM sqlite_sequence WHERE name IN ('HASARLAR', 'ANALIZLER', 'ARACLAR');";
 
-                using var cmd = new SqlCommand(sql, baglanti, tx);
-                cmd.ExecuteNonQuery();
+                using (var cmd = new SqliteCommand(sql, baglanti, tx))
+                {
+                    cmd.ExecuteNonQuery();
+                }
+
                 tx.Commit();
 
                 LogKaydet("GECMIS_TEMIZLE", "Tüm analiz geçmişi ve araç listesi temizlendi.");
@@ -1513,14 +1524,14 @@ private void GecmisTemizle(object? sender, EventArgs e)
             return sb.ToString();
         }
 
-        private static void AnalizIdYenidenNumaralandir(SqlConnection baglanti, SqlTransaction tx)
+        private static void AnalizIdYenidenNumaralandir(SqliteConnection baglanti, SqliteTransaction tx)
         {
             var analizler = new List<EskiAnaliz>();
             const string okuAnaliz = @"
                 SELECT AnalizID, KullaniciID, AracID, Tarih, GorselYolu, IslenmisGorselYolu, ToplamHasar
                 FROM ANALIZLER ORDER BY AnalizID ASC;";
 
-            using (var cmd = new SqlCommand(okuAnaliz, baglanti, tx))
+            using (var cmd = new SqliteCommand(okuAnaliz, baglanti, tx))
             using (var dr = cmd.ExecuteReader())
             {
                 while (dr.Read())
@@ -1530,7 +1541,7 @@ private void GecmisTemizle(object? sender, EventArgs e)
                         EskiId = dr.GetInt32(0),
                         KullaniciId = dr.GetInt32(1),
                         AracId = dr.GetInt32(2),
-                        Tarih = dr.GetDateTime(3),
+                        Tarih = dr.GetValue(3)?.ToString() ?? DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"),
                         GorselYolu = dr.GetString(4),
                         IslenmisGorselYolu = dr.IsDBNull(5) ? null : dr.GetString(5),
                         ToplamHasar = dr.GetInt32(6)
@@ -1543,7 +1554,7 @@ private void GecmisTemizle(object? sender, EventArgs e)
                 SELECT AnalizID, HasarTuru, Konum, GuvenOrani, X, Y, Genislik, Yukseklik
                 FROM HASARLAR ORDER BY HasarID ASC;";
 
-            using (var cmd = new SqlCommand(okuHasar, baglanti, tx))
+            using (var cmd = new SqliteCommand(okuHasar, baglanti, tx))
             using (var dr = cmd.ExecuteReader())
             {
                 while (dr.Read())
@@ -1562,11 +1573,10 @@ private void GecmisTemizle(object? sender, EventArgs e)
                 }
             }
 
-            using (var cmd = new SqlCommand(@"
+            using (var cmd = new SqliteCommand(@"
                 DELETE FROM HASARLAR;
                 DELETE FROM ANALIZLER;
-                DBCC CHECKIDENT ('HASARLAR', RESEED, 0);
-                DBCC CHECKIDENT ('ANALIZLER', RESEED, 0);", baglanti, tx))
+                DELETE FROM sqlite_sequence WHERE name IN ('HASARLAR', 'ANALIZLER');", baglanti, tx))
             {
                 cmd.ExecuteNonQuery();
             }
@@ -1575,12 +1585,12 @@ private void GecmisTemizle(object? sender, EventArgs e)
             const string ekleAnaliz = @"
                 INSERT INTO ANALIZLER (KullaniciID, AracID, Tarih, GorselYolu, IslenmisGorselYolu, ToplamHasar)
                 VALUES (@KullaniciID, @AracID, @Tarih, @GorselYolu, @IslenmisGorselYolu, @ToplamHasar);
-                SELECT CAST(SCOPE_IDENTITY() AS INT);";
+                SELECT last_insert_rowid();";
 
             foreach (var a in analizler)
             {
                 int yeniId;
-                using (var cmd = new SqlCommand(ekleAnaliz, baglanti, tx))
+                using (var cmd = new SqliteCommand(ekleAnaliz, baglanti, tx))
                 {
                     cmd.Parameters.AddWithValue("@KullaniciID", a.KullaniciId);
                     cmd.Parameters.AddWithValue("@AracID", a.AracId);
@@ -1601,7 +1611,7 @@ private void GecmisTemizle(object? sender, EventArgs e)
             {
                 if (!yeniIdMap.TryGetValue(h.EskiAnalizId, out int yeniAnalizId)) continue;
 
-                using var cmd = new SqlCommand(ekleHasar, baglanti, tx);
+                using var cmd = new SqliteCommand(ekleHasar, baglanti, tx);
                 cmd.Parameters.AddWithValue("@AnalizID", yeniAnalizId);
                 cmd.Parameters.AddWithValue("@HasarTuru", h.HasarTuru);
                 cmd.Parameters.AddWithValue("@Konum", (object?)h.Konum ?? DBNull.Value);
@@ -1616,11 +1626,10 @@ private void GecmisTemizle(object? sender, EventArgs e)
 
         private void GecmisYukle()
         {
-            using var baglanti = new SqlConnection(_baglantiCumlesi);
             string sql = AdminMi
                 ? @"
                     SELECT
-                        a.AnalizID, ar.Plaka, ar.Marka + ' ' + ar.Model AS Arac,
+                        a.AnalizID, ar.Plaka, (ar.Marka || ' ' || ar.Model) AS Arac,
                         k.KullaniciAdi AS Ekleyen, a.Tarih, a.ToplamHasar, a.GorselYolu, a.IslenmisGorselYolu
                     FROM ANALIZLER a
                     INNER JOIN ARACLAR ar ON a.AracID = ar.AracID
@@ -1628,7 +1637,7 @@ private void GecmisTemizle(object? sender, EventArgs e)
                     ORDER BY a.AnalizID ASC;"
                 : @"
                     SELECT
-                        a.AnalizID, ar.Plaka, ar.Marka + ' ' + ar.Model AS Arac,
+                        a.AnalizID, ar.Plaka, (ar.Marka || ' ' || ar.Model) AS Arac,
                         k.KullaniciAdi AS Ekleyen, a.Tarih, a.ToplamHasar, a.GorselYolu, a.IslenmisGorselYolu
                     FROM ANALIZLER a
                     INNER JOIN ARACLAR ar ON a.AracID = ar.AracID
@@ -1636,12 +1645,9 @@ private void GecmisTemizle(object? sender, EventArgs e)
                     WHERE a.KullaniciID = @KullaniciID
                     ORDER BY a.AnalizID ASC;";
 
-            using var cmd = new SqlCommand(sql, baglanti);
-            if (!AdminMi) cmd.Parameters.AddWithValue("@KullaniciID", _aktifKullaniciId);
-
-            using var da = new SqlDataAdapter(cmd);
-            var dt = new DataTable();
-            da.Fill(dt);
+            var dt = AdminMi
+                ? SorguTabloGetir(sql)
+                : SorguTabloGetir(sql, ("@KullaniciID", _aktifKullaniciId));
 
             _gecmisTablo = dt;
             GecmisFiltrele();
@@ -1749,15 +1755,8 @@ private void GecmisTemizle(object? sender, EventArgs e)
 
         private string HasarDetayYukle(int analizId)
         {
-            using var baglanti = new SqlConnection(_baglantiCumlesi);
             const string sql = "SELECT HasarTuru, Konum, GuvenOrani FROM HASARLAR WHERE AnalizID = @AnalizID ORDER BY HasarID ASC;";
-
-            using var cmd = new SqlCommand(sql, baglanti);
-            cmd.Parameters.AddWithValue("@AnalizID", analizId);
-
-            using var da = new SqlDataAdapter(cmd);
-            var dt = new DataTable();
-            da.Fill(dt);
+            var dt = SorguTabloGetir(sql, ("@AnalizID", analizId));
 
             var sira = new DataColumn("HasarID", typeof(int));
             dt.Columns.Add(sira);
@@ -1786,14 +1785,11 @@ private void GecmisTemizle(object? sender, EventArgs e)
 
     internal sealed class AdminKayitlarForm : Form
     {
-        private readonly string _baglantiCumlesi;
         private readonly DataGridView _dgvLoglar;
         private readonly DataGridView _dgvKullanicilar;
 
         public AdminKayitlarForm(string baglantiCumlesi)
         {
-            _baglantiCumlesi = baglantiCumlesi;
-
             this.Text = "Yönetim - Loglar ve Kullanıcılar";
             this.Size = new Size(920, 520);
             this.StartPosition = FormStartPosition.CenterParent;
@@ -1832,18 +1828,24 @@ private void GecmisTemizle(object? sender, EventArgs e)
             ListeleriYukle();
         }
 
+        private static DataTable TabloGetir(string sql)
+        {
+            using var baglanti = new SqliteConnection(Veritabani.BaglantiCumlesi);
+            baglanti.Open();
+
+            using var cmd = new SqliteCommand(sql, baglanti);
+            using var reader = cmd.ExecuteReader();
+            var dt = new DataTable();
+            dt.Load(reader);
+            return dt;
+        }
+
         private void ListeleriYukle()
         {
-            using var baglanti = new SqlConnection(_baglantiCumlesi);
-
             try
             {
-                using var da = new SqlDataAdapter(
-                    "SELECT LogID, KullaniciID, KullaniciAdi, Rol, IslemTuru, Detay, Tarih FROM ISLEM_LOGLARI ORDER BY LogID DESC",
-                    baglanti);
-                var dt = new DataTable();
-                da.Fill(dt);
-                _dgvLoglar.DataSource = dt;
+                _dgvLoglar.DataSource = TabloGetir(
+                    "SELECT LogID, KullaniciID, KullaniciAdi, Rol, IslemTuru, Detay, Tarih FROM ISLEM_LOGLARI ORDER BY LogID DESC;");
             }
             catch (Exception ex)
             {
@@ -1852,12 +1854,8 @@ private void GecmisTemizle(object? sender, EventArgs e)
 
             try
             {
-                using var da = new SqlDataAdapter(
-                    "SELECT KullaniciID, AdSoyad, KullaniciAdi, Rol FROM KULLANICILAR ORDER BY KullaniciID ASC",
-                    baglanti);
-                var dt = new DataTable();
-                da.Fill(dt);
-                _dgvKullanicilar.DataSource = dt;
+                _dgvKullanicilar.DataSource = TabloGetir(
+                    "SELECT KullaniciID, AdSoyad, KullaniciAdi, Rol FROM KULLANICILAR ORDER BY KullaniciID ASC;");
             }
             catch (Exception ex)
             {
@@ -1958,15 +1956,16 @@ private void GecmisTemizle(object? sender, EventArgs e)
 
             try
             {
-                using var baglanti = new SqlConnection(_baglantiCumlesi);
+                using var baglanti = new SqliteConnection(_baglantiCumlesi);
                 baglanti.Open();
 
                 const string sql = @"
-                    SELECT TOP 1 KullaniciID, AdSoyad, KullaniciAdi, Rol
+                    SELECT KullaniciID, AdSoyad, KullaniciAdi, Rol
                     FROM KULLANICILAR
-                    WHERE KullaniciAdi = @kadi AND Sifre = @sifre;";
+                    WHERE KullaniciAdi = @kadi AND Sifre = @sifre
+                    LIMIT 1;";
 
-                using var cmd = new SqlCommand(sql, baglanti);
+                using var cmd = new SqliteCommand(sql, baglanti);
                 cmd.Parameters.AddWithValue("@kadi", kadi);
                 cmd.Parameters.AddWithValue("@sifre", sifre);
 
@@ -2021,10 +2020,10 @@ private void GecmisTemizle(object? sender, EventArgs e)
 
             try
             {
-                using var baglanti = new SqlConnection(_baglantiCumlesi);
+                using var baglanti = new SqliteConnection(_baglantiCumlesi);
                 baglanti.Open();
 
-                using (var cmd = new SqlCommand("SELECT COUNT(*) FROM KULLANICILAR WHERE KullaniciAdi = @kadi;", baglanti))
+                using (var cmd = new SqliteCommand("SELECT COUNT(*) FROM KULLANICILAR WHERE KullaniciAdi = @kadi;", baglanti))
                 {
                     cmd.Parameters.AddWithValue("@kadi", kadi);
                     if (Convert.ToInt32(cmd.ExecuteScalar()) > 0)
@@ -2037,10 +2036,10 @@ private void GecmisTemizle(object? sender, EventArgs e)
                 const string ekle = @"
                     INSERT INTO KULLANICILAR (AdSoyad, KullaniciAdi, Sifre, Rol)
                     VALUES (@AdSoyad, @KullaniciAdi, @Sifre, 'Kullanici');
-                    SELECT CAST(SCOPE_IDENTITY() AS INT);";
+                    SELECT last_insert_rowid();";
 
                 int yeniId;
-                using (var cmd = new SqlCommand(ekle, baglanti))
+                using (var cmd = new SqliteCommand(ekle, baglanti))
                 {
                     cmd.Parameters.AddWithValue("@AdSoyad", ad);
                     cmd.Parameters.AddWithValue("@KullaniciAdi", kadi);
