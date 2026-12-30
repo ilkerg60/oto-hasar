@@ -173,7 +173,7 @@ namespace OtoHasar.UI
             sisKart.Dock = DockStyle.Fill;
             sisKart.Padding = new Padding(22);
 
-            _btnYoloKontrol = new Button { Text = "YOLO / Python Durumunu Yeniden Test Et", Size = new Size(290, 36), Location = new Point(22, 22) };
+            _btnYoloKontrol = new Button { Text = "AI Motor Durumunu Yeniden Test Et", Size = new Size(290, 36), Location = new Point(22, 22) };
             Tema.ButonStilUygula(_btnYoloKontrol, ButonTuru.Primary);
             _btnYoloKontrol.Click += async (s, e) => await SistemDurumuYukleAsync();
 
@@ -454,11 +454,11 @@ namespace OtoHasar.UI
                 sb.AppendLine($"  Dosya Sayısı   : {dosyaSayisi}");
                 sb.AppendLine($"  Toplam Boyut   : {klasorMb:0.00} MB");
                 sb.AppendLine();
-                sb.AppendLine("YAPAY ZEKA MOTORU (YOLO)");
+                sb.AppendLine("YAPAY ZEKA MOTORU (YERLEŞİK ONNX)");
                 sb.AppendLine($"  Durum          : {(yoloDurum.Hazir ? "HAZIR" : "SORUN VAR")}");
-                sb.AppendLine($"  Python         : {(string.IsNullOrWhiteSpace(yoloDurum.PythonYolu) ? "-" : yoloDurum.PythonYolu)}");
-                sb.AppendLine($"  Ultralytics    : {(string.IsNullOrWhiteSpace(yoloDurum.UltralyticsSurum) ? "-" : yoloDurum.UltralyticsSurum)}");
-                sb.AppendLine($"  Model Dosyası  : {(yoloDurum.ModelVar ? "Mevcut (trained.pt)" : "Bulunamadı")}");
+                sb.AppendLine($"  Çalışma Motoru : {(string.IsNullOrWhiteSpace(yoloDurum.PythonYolu) ? "-" : yoloDurum.PythonYolu)}");
+                sb.AppendLine($"  AI Çatısı      : {(string.IsNullOrWhiteSpace(yoloDurum.UltralyticsSurum) ? "-" : yoloDurum.UltralyticsSurum)}");
+                sb.AppendLine($"  Model Dosyası  : {(yoloDurum.ModelVar ? "Mevcut (trained.onnx - gömülü)" : "Bulunamadı")}");
                 sb.AppendLine($"  Sınıflar       : {(yoloDurum.Siniflar.Count > 0 ? string.Join(", ", yoloDurum.Siniflar) : "-")}");
                 sb.AppendLine($"  Mesaj          : {yoloDurum.Mesaj}");
                 sb.AppendLine();

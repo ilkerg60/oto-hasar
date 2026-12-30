@@ -357,11 +357,12 @@ internal static class Program
         var hataSonuc = await yolo.TespitEtAsync(Path.Combine(kok, "yok.jpg"), 0.25);
         Dogrula(!hataSonuc.Basarili && !string.IsNullOrWhiteSpace(hataSonuc.HataMesaji), "Olmayan görselde temiz hata dönmeli.");
 
-        // Gerçek örnek görsel üzerinde tahmin testi (varsa OtoHasar Debug/AnalizCiktilari içinden al)
+        // Gerçek örnek görsel üzerinde tahmin testi (referans Python çıktısı olan görsel varsa onu kullan)
         string ornekKlasor = @"C:\Users\ilker\source\repos\OtoHasar\OtoHasar\bin\Debug\net10.0-windows\AnalizCiktilari";
-        string? testFoto = Directory.Exists(ornekKlasor)
-            ? Directory.GetFiles(ornekKlasor, "*.jpg").FirstOrDefault()
-            : null;
+        string refFoto = Path.Combine(ornekKlasor, "analiz_20261214_050743.jpg");
+        string? testFoto = File.Exists(refFoto)
+            ? refFoto
+            : (Directory.Exists(ornekKlasor) ? Directory.GetFiles(ornekKlasor, "*.jpg").FirstOrDefault() : null);
 
         if (testFoto == null)
         {
@@ -372,8 +373,13 @@ internal static class Program
         }
 
         var sonuc = await yolo.TespitEtAsync(testFoto, 0.25);
-        Dogrula(sonuc.Basarili, $"Gerçek YOLO analizi başarılı olmalı. Hata: {sonuc.HataMesaji}");
+        Dogrula(sonuc.Basarili, $"Gerçek ONNX YOLO analizi başarılı olmalı. Hata: {sonuc.HataMesaji}");
         Dogrula(sonuc.SureMs >= 0, "Analiz süresi ölçülmeli.");
+        Console.WriteLine($"       ONNX sure: {sonuc.SureMs} ms | tespit: {sonuc.Tespitler.Count}");
+        foreach (var t in sonuc.Tespitler)
+        {
+            Console.WriteLine($"       -> {t.Tur} ({t.Guven:0.0000}) [{t.X:0.0}, {t.Y:0.0}, {t.X + t.W:0.0}, {t.Y + t.H:0.0}]");
+        }
 
         string[] yasakliIng = { "shattered_glass", "broken_lamp", "flat_tire", "dent", "scratch", "crack" };
         foreach (var t in sonuc.Tespitler)

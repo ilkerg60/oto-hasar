@@ -16,14 +16,19 @@
 
   <ItemGroup>
     <PackageReference Include="Microsoft.Data.Sqlite" Version="11.0.1" />
+    <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="1.32.0" />
   </ItemGroup>
 
   <ItemGroup>
-    <None Remove="trained.pt" />
-    <None Remove="yolo_analiz.py" />
-    <EmbeddedResource Include="trained.pt" LogicalName="OtoHasar.Embedded.trained.pt" />
-    <EmbeddedResource Include="yolo_analiz.py" LogicalName="OtoHasar.Embedded.yolo_analiz.py" />
+    <None Remove="trained.onnx" />
+    <EmbeddedResource Include="trained.onnx" LogicalName="OtoHasar.Embedded.trained.onnx" />
+    <None Update="trained.pt">
+      <CopyToOutputDirectory>Never</CopyToOutputDirectory>
+    </None>
     <None Update="yolov8n.pt">
+      <CopyToOutputDirectory>Never</CopyToOutputDirectory>
+    </None>
+    <None Update="yolo_analiz.py">
       <CopyToOutputDirectory>Never</CopyToOutputDirectory>
     </None>
   </ItemGroup>

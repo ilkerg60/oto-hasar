@@ -1,30 +1,79 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
-using System.Globalization;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
 using System.IO;
 using System.Linq;
-using System.Reflection;
-using System.Text;
-using System.Text.Json;
+using System.Runtime.InteropServices;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.ML.OnnxRuntime;
+using Microsoft.ML.OnnxRuntime.Tensors;
 using OtoHasar.Models;
 
 namespace OtoHasar.Services
 {
     public sealed class YoloServisi
     {
-        private const string KaynakBetikAdi = "OtoHasar.Embedded.yolo_analiz.py";
-        private const string KaynakModelAdi = "OtoHasar.Embedded.trained.pt";
-        private const string PythonEksikMesaji =
-            "Bu bilgisayarda Python bulunamadı. Canlı hasar analizi için Python 3.10+ kurup " +
-            "'AI_Kurulum_Kontrol.bat' dosyasını (veya 'pip install ultralytics pillow' komutunu) çalıştırın.";
+        private const string KaynakModelAdi = "OtoHasar.Embedded.trained.onnx";
+        private const string ModelDosyaAdi = "trained.onnx";
+        private const float VarsayilanIouEsigi = 0.45f;
 
-        private static readonly object _cikarKilit = new();
-        private static bool _betikBuSurecteCikarildi;
+        private static readonly string[] VarsayilanSiniflar =
+        {
+            "dent",
+            "scratch",
+            "crack",
+            "shattered_glass",
+            "broken_lamp",
+            "flat_tire"
+        };
+
+        private static readonly Dictionary<string, string> EtiketCeviri = new(StringComparer.OrdinalIgnoreCase)
+        {
+            ["scratch"] = "Çizik",
+            ["scratches"] = "Çizik",
+            ["dent"] = "Göçük",
+            ["dents"] = "Göçük",
+            ["crack"] = "Çatlak / Kırık",
+            ["cracks"] = "Çatlak / Kırık",
+            ["shattered glass"] = "Cam Kırığı",
+            ["glass shatter"] = "Cam Kırığı",
+            ["broken glass"] = "Cam Kırığı",
+            ["broken lamp"] = "Kırık Far / Lamba",
+            ["lamp broken"] = "Kırık Far / Lamba",
+            ["headlight"] = "Far Bölgesi",
+            ["bumper"] = "Tampon",
+            ["hood"] = "Kaput",
+            ["door"] = "Kapı",
+            ["fender"] = "Çamurluk",
+            ["flat tire"] = "Patlak / İnik Lastik",
+            ["car"] = "Araç Bölgesi",
+            ["truck"] = "Ağır Araç Bölgesi",
+            ["bus"] = "Otobüs Bölgesi"
+        };
+
+        private static readonly object _oturumKilit = new();
+        private static InferenceSession? _oturum;
+        private static string _yukluModelYolu = string.Empty;
+        private static string _girisAdi = "images";
+        private static int _girisBoyut = 640;
+        private static string[] _modelSiniflari = VarsayilanSiniflar;
 
         private readonly string _projeKlasoru;
+
+        private sealed class HamKutu
+        {
+            public int SinifId { get; init; }
+            public float Skor { get; init; }
+            public float X1 { get; init; }
+            public float Y1 { get; init; }
+            public float X2 { get; init; }
+            public float Y2 { get; init; }
+        }
 
         public YoloServisi(string? projeKlasoru = null)
         {
@@ -33,60 +82,31 @@ namespace OtoHasar.Services
                 : projeKlasoru;
         }
 
-        private (string BetikYolu, string ModelYolu) DosyaYollariniHazirla()
+        private string ModelYolunuHazirla()
         {
-            string diskBetik = Path.Combine(_projeKlasoru, "yolo_analiz.py");
-            string diskModel = Path.Combine(_projeKlasoru, "trained.pt");
-            if (File.Exists(diskBetik) && File.Exists(diskModel))
+            string diskModel = Path.Combine(_projeKlasoru, ModelDosyaAdi);
+            if (File.Exists(diskModel))
             {
-                return (diskBetik, diskModel);
+                return diskModel;
             }
 
-            return GomuluDosyalariHazirla();
-        }
-
-        private static (string BetikYolu, string ModelYolu) GomuluDosyalariHazirla()
-        {
             string hedefKlasor = Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 "OtoHasar",
                 "ai_motor");
+            string hedefYol = Path.Combine(hedefKlasor, ModelDosyaAdi);
 
-            string betikYolu = Path.Combine(hedefKlasor, "yolo_analiz.py");
-            string modelYolu = Path.Combine(hedefKlasor, "trained.pt");
+            Directory.CreateDirectory(hedefKlasor);
 
-            lock (_cikarKilit)
-            {
-                Directory.CreateDirectory(hedefKlasor);
-                var assembly = typeof(YoloServisi).Assembly;
-
-                if (!_betikBuSurecteCikarildi || !File.Exists(betikYolu))
-                {
-                    KaynagiCikar(assembly, KaynakBetikAdi, betikYolu, herZamanYaz: true);
-                    _betikBuSurecteCikarildi = true;
-                }
-
-                KaynagiCikar(assembly, KaynakModelAdi, modelYolu, herZamanYaz: false);
-            }
-
-            return (betikYolu, modelYolu);
-        }
-
-        private static void KaynagiCikar(Assembly assembly, string kaynakAdi, string hedefYol, bool herZamanYaz)
-        {
-            using var stream = assembly.GetManifestResourceStream(kaynakAdi);
+            using var stream = typeof(YoloServisi).Assembly.GetManifestResourceStream(KaynakModelAdi);
             if (stream == null)
             {
-                return;
+                return hedefYol;
             }
 
-            if (!herZamanYaz && File.Exists(hedefYol))
+            if (File.Exists(hedefYol) && new FileInfo(hedefYol).Length == stream.Length)
             {
-                var info = new FileInfo(hedefYol);
-                if (info.Length == stream.Length)
-                {
-                    return;
-                }
+                return hedefYol;
             }
 
             string geciciYol = hedefYol + ".tmp";
@@ -96,418 +116,411 @@ namespace OtoHasar.Services
             }
 
             File.Move(geciciYol, hedefYol, overwrite: true);
+            return hedefYol;
         }
 
-        private (string Exe, string OnArguman)? PythonBul()
+        private InferenceSession OturumAl()
         {
-            string venvPython = Path.Combine(_projeKlasoru, ".venv", "Scripts", "python.exe");
-            if (File.Exists(venvPython) && KomutCalisiyorMu(venvPython, "--version"))
+            lock (_oturumKilit)
             {
-                return (venvPython, string.Empty);
-            }
-
-            if (KomutCalisiyorMu("python", "--version"))
-            {
-                return ("python", string.Empty);
-            }
-
-            if (KomutCalisiyorMu("py", "-3 --version"))
-            {
-                return ("py", "-3 ");
-            }
-
-            foreach (var aday in StandartPythonAdaylari())
-            {
-                if (File.Exists(aday) && KomutCalisiyorMu(aday, "--version"))
+                string modelYolu = ModelYolunuHazirla();
+                if (_oturum != null && string.Equals(_yukluModelYolu, modelYolu, StringComparison.OrdinalIgnoreCase))
                 {
-                    return (aday, string.Empty);
-                }
-            }
-
-            return null;
-        }
-
-        private static IEnumerable<string> StandartPythonAdaylari()
-        {
-            var kokler = new[]
-            {
-                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "Python"),
-                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles)),
-                @"C:\"
-            };
-
-            foreach (var kok in kokler)
-            {
-                if (string.IsNullOrWhiteSpace(kok) || !Directory.Exists(kok))
-                {
-                    continue;
+                    return _oturum;
                 }
 
-                List<string> altlar;
-                try
+                if (!File.Exists(modelYolu))
                 {
-                    altlar = Directory.GetDirectories(kok, "Python3*")
-                        .OrderByDescending(d => d, StringComparer.OrdinalIgnoreCase)
-                        .ToList();
-                }
-                catch
-                {
-                    continue;
+                    throw new FileNotFoundException($"AI model dosyası bulunamadı: {modelYolu}");
                 }
 
-                foreach (var alt in altlar)
+                var secenekler = new SessionOptions
                 {
-                    yield return Path.Combine(alt, "python.exe");
-                }
-            }
+                    GraphOptimizationLevel = GraphOptimizationLevel.ORT_ENABLE_ALL
+                };
 
-            string userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-            if (!string.IsNullOrWhiteSpace(userProfile))
-            {
-                yield return Path.Combine(userProfile, "miniconda3", "python.exe");
-                yield return Path.Combine(userProfile, "anaconda3", "python.exe");
+                var yeniOturum = new InferenceSession(modelYolu, secenekler);
+                string girisAdi = yeniOturum.InputMetadata.Keys.FirstOrDefault() ?? "images";
+                int girisBoyut = 640;
+
+                if (yeniOturum.InputMetadata.TryGetValue(girisAdi, out var meta) &&
+                    meta.Dimensions.Length == 4 &&
+                    meta.Dimensions[2] > 0)
+                {
+                    girisBoyut = meta.Dimensions[2];
+                }
+
+                _modelSiniflari = SinifAdlariniCoz(yeniOturum);
+                _girisAdi = girisAdi;
+                _girisBoyut = girisBoyut;
+                _yukluModelYolu = modelYolu;
+                _oturum?.Dispose();
+                _oturum = yeniOturum;
+
+                return _oturum;
             }
         }
 
-        private static bool KomutCalisiyorMu(string exe, string arguman)
+        private static string[] SinifAdlariniCoz(InferenceSession session)
         {
             try
             {
-                var psi = new ProcessStartInfo
+                var map = session.ModelMetadata.CustomMetadataMap;
+                if (map != null && map.TryGetValue("names", out string? ham) && !string.IsNullOrWhiteSpace(ham))
                 {
-                    FileName = exe,
-                    Arguments = arguman,
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true,
-                    UseShellExecute = false,
-                    CreateNoWindow = true
-                };
-
-                using var p = Process.Start(psi);
-                if (p == null) return false;
-                if (!p.WaitForExit(3000))
-                {
-                    try { p.Kill(true); } catch { }
-                    return false;
-                }
-                return p.ExitCode == 0;
-            }
-            catch
-            {
-                return false;
-            }
-        }
-
-        private async Task<(int ExitCode, string Stdout, string Stderr, bool ZamanAsimi)> CalistirAsync(
-            string exe,
-            string arguments,
-            int timeoutMs,
-            CancellationToken ct)
-        {
-            var psi = new ProcessStartInfo
-            {
-                FileName = exe,
-                Arguments = arguments,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                StandardOutputEncoding = Encoding.UTF8,
-                StandardErrorEncoding = Encoding.UTF8
-            };
-
-            using var proc = Process.Start(psi);
-            if (proc == null)
-            {
-                return (-1, string.Empty, "Python süreci başlatılamadı.", false);
-            }
-
-            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            cts.CancelAfter(timeoutMs);
-
-            var outTask = proc.StandardOutput.ReadToEndAsync(cts.Token);
-            var errTask = proc.StandardError.ReadToEndAsync(cts.Token);
-
-            try
-            {
-                await proc.WaitForExitAsync(cts.Token).ConfigureAwait(false);
-                string stdout = await outTask.ConfigureAwait(false);
-                string stderr = await errTask.ConfigureAwait(false);
-                return (proc.ExitCode, stdout, stderr, false);
-            }
-            catch (OperationCanceledException)
-            {
-                try { proc.Kill(true); } catch { }
-                bool timeout = !ct.IsCancellationRequested;
-                return (-1, string.Empty, timeout ? "İşlem zaman aşımına uğradı." : "İşlem iptal edildi.", timeout);
-            }
-        }
-
-        private static string? JsonAyikla(string stdout)
-        {
-            if (string.IsNullOrWhiteSpace(stdout))
-            {
-                return null;
-            }
-
-            string temiz = stdout.Trim();
-            if (temiz.StartsWith("{") && temiz.EndsWith("}"))
-            {
-                return temiz;
-            }
-
-            var satirlar = temiz.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
-            for (int i = satirlar.Length - 1; i >= 0; i--)
-            {
-                string satir = satirlar[i].Trim();
-                if (satir.StartsWith("{") && satir.EndsWith("}"))
-                {
-                    return satir;
-                }
-            }
-
-            int sonAc = temiz.LastIndexOf('{');
-            int sonKapa = temiz.LastIndexOf('}');
-            if (sonAc >= 0 && sonKapa > sonAc)
-            {
-                return temiz.Substring(sonAc, sonKapa - sonAc + 1);
-            }
-
-            return null;
-        }
-
-        public async Task<YoloSistemDurumu> SistemDurumuKontrolEtAsync(CancellationToken ct = default)
-        {
-            var (betikYolu, modelYolu) = DosyaYollariniHazirla();
-            if (!File.Exists(betikYolu))
-            {
-                return new YoloSistemDurumu
-                {
-                    Hazir = false,
-                    ModelVar = File.Exists(modelYolu),
-                    Mesaj = $"yolo_analiz.py bulunamadı: {betikYolu}"
-                };
-            }
-
-            var python = PythonBul();
-            if (!python.HasValue)
-            {
-                return new YoloSistemDurumu
-                {
-                    Hazir = false,
-                    ModelVar = File.Exists(modelYolu),
-                    Mesaj = PythonEksikMesaji
-                };
-            }
-
-            var (exe, onArg) = python.Value;
-            string args = $"{onArg}\"{betikYolu}\" --check \"{modelYolu}\"";
-
-            try
-            {
-                var (exitCode, stdout, stderr, zamanAsimi) = await CalistirAsync(exe, args, 45_000, ct).ConfigureAwait(false);
-                if (zamanAsimi)
-                {
-                    return new YoloSistemDurumu
+                    // Ultralytics ONNX metadata formatı: {0: 'dent', 1: 'scratch', ...}
+                    var eslesmeler = Regex.Matches(ham, @"(\d+)\s*:\s*['""]([^'""]+)['""]");
+                    if (eslesmeler.Count > 0)
                     {
-                        Hazir = false,
-                        PythonYolu = exe,
-                        ModelVar = File.Exists(modelYolu),
-                        Mesaj = "YOLO sağlık kontrolü zaman aşımına uğradı."
-                    };
-                }
-
-                string? jsonMetin = JsonAyikla(stdout);
-                if (jsonMetin == null)
-                {
-                    string detay = string.IsNullOrWhiteSpace(stderr) ? "Çıktı alınamadı." : stderr.Trim();
-                    return new YoloSistemDurumu
-                    {
-                        Hazir = false,
-                        PythonYolu = exe,
-                        ModelVar = File.Exists(modelYolu),
-                        Mesaj = $"Python/YOLO yanıtı okunamadı: {detay}"
-                    };
-                }
-
-                using var doc = JsonDocument.Parse(jsonMetin);
-                var root = doc.RootElement;
-                bool ok = root.TryGetProperty("ok", out var okEl) && okEl.GetBoolean();
-                string surum = root.TryGetProperty("ultralytics", out var uEl) ? (uEl.GetString() ?? string.Empty) : string.Empty;
-                bool modelVar = root.TryGetProperty("model_var", out var mEl) && mEl.GetBoolean();
-                string hata = root.TryGetProperty("hata", out var hEl) ? (hEl.GetString() ?? string.Empty) : string.Empty;
-
-                var siniflar = new List<string>();
-                if (root.TryGetProperty("siniflar", out var sEl) && sEl.ValueKind == JsonValueKind.Array)
-                {
-                    foreach (var item in sEl.EnumerateArray())
-                    {
-                        string? s = item.GetString();
-                        if (!string.IsNullOrWhiteSpace(s))
+                        var liste = new SortedDictionary<int, string>();
+                        foreach (Match m in eslesmeler)
                         {
-                            siniflar.Add(s);
+                            if (int.TryParse(m.Groups[1].Value, out int idx))
+                            {
+                                liste[idx] = m.Groups[2].Value.Trim();
+                            }
+                        }
+                        if (liste.Count > 0)
+                        {
+                            return liste.Values.ToArray();
                         }
                     }
                 }
-
-                return new YoloSistemDurumu
-                {
-                    Hazir = ok && exitCode == 0,
-                    PythonYolu = exe,
-                    UltralyticsSurum = surum,
-                    ModelVar = modelVar,
-                    Siniflar = siniflar,
-                    Mesaj = ok && exitCode == 0
-                        ? $"YOLO hazır (ultralytics {surum}, {siniflar.Count} sınıf)"
-                        : (string.IsNullOrWhiteSpace(hata) ? "YOLO hazır değil." : hata)
-                };
             }
-            catch (Exception ex)
+            catch
             {
-                return new YoloSistemDurumu
-                {
-                    Hazir = false,
-                    PythonYolu = exe,
-                    ModelVar = File.Exists(modelYolu),
-                    Mesaj = "Kontrol hatası: " + ex.Message
-                };
             }
+
+            return VarsayilanSiniflar;
         }
 
-        public async Task<YoloAnalizSonucu> TespitEtAsync(string gorselYolu, double guvenEsigi = 0.25, CancellationToken ct = default)
+        private static string EtiketTurkcelestir(string? etiket)
         {
-            if (!File.Exists(gorselYolu))
+            string temiz = (etiket ?? string.Empty).Trim();
+            if (string.IsNullOrEmpty(temiz))
             {
-                return new YoloAnalizSonucu
-                {
-                    Basarili = false,
-                    HataMesaji = "Seçilen görsel dosyası bulunamadı."
-                };
+                return "Tespit";
             }
 
-            var (betikYolu, modelYolu) = DosyaYollariniHazirla();
-            if (!File.Exists(betikYolu))
+            string anahtar = string.Join(" ",
+                temiz.ToLowerInvariant().Replace('_', ' ').Replace('-', ' ')
+                    .Split(' ', StringSplitOptions.RemoveEmptyEntries));
+
+            if (EtiketCeviri.TryGetValue(anahtar, out string? ceviri))
             {
-                return new YoloAnalizSonucu
-                {
-                    Basarili = false,
-                    HataMesaji = "yolo_analiz.py betiği hazırlanamadı."
-                };
+                return ceviri;
             }
 
-            if (!File.Exists(modelYolu))
+            foreach (var kv in EtiketCeviri)
             {
-                return new YoloAnalizSonucu
+                if (anahtar.Contains(kv.Key, StringComparison.OrdinalIgnoreCase))
                 {
-                    Basarili = false,
-                    HataMesaji = "trained.pt model dosyası hazırlanamadı."
-                };
+                    return kv.Value;
+                }
             }
 
-            var python = PythonBul();
-            if (!python.HasValue)
+            return temiz;
+        }
+
+        private static string KonumHesapla(float cx, float cy, float genislik, float yukseklik)
+        {
+            if (genislik <= 0 || yukseklik <= 0)
             {
-                return new YoloAnalizSonucu
-                {
-                    Basarili = false,
-                    HataMesaji = PythonEksikMesaji
-                };
+                return "Görsel Bölgesi";
             }
 
-            double clampedConf = Math.Clamp(guvenEsigi, 0.05, 0.95);
-            string confMetin = clampedConf.ToString("0.00", CultureInfo.InvariantCulture);
+            float oranX = cx / genislik;
+            float oranY = cy / yukseklik;
 
-            var (exe, onArg) = python.Value;
-            string args = $"{onArg}\"{betikYolu}\" \"{gorselYolu}\" \"{modelYolu}\" {confMetin}";
+            string yatay = oranX < 0.33f ? "Sol" : (oranX > 0.67f ? "Sağ" : "Orta");
+            string dikey = oranY < 0.33f ? "Üst" : (oranY > 0.67f ? "Alt" : "Orta");
 
-            var (exitCode, stdout, stderr, zamanAsimi) = await CalistirAsync(exe, args, 120_000, ct).ConfigureAwait(false);
-            if (zamanAsimi)
+            if (yatay == "Orta" && dikey == "Orta")
             {
-                return new YoloAnalizSonucu
-                {
-                    Basarili = false,
-                    HataMesaji = "YOLO analizi zaman aşımına uğradı (120 sn)."
-                };
+                return "Merkez / Kaporta";
             }
 
-            string? jsonMetin = JsonAyikla(stdout);
-            if (jsonMetin == null)
+            return $"{yatay} {dikey}";
+        }
+
+        private static (DenseTensor<float> Tensor, float Oran, int PadLeft, int PadTop) LetterBoxTensorOlustur(Bitmap kaynak, int inputSize)
+        {
+            int origW = kaynak.Width;
+            int origH = kaynak.Height;
+
+            float r = Math.Min((float)inputSize / origW, (float)inputSize / origH);
+            int newW = Math.Max(1, (int)Math.Round(origW * r));
+            int newH = Math.Max(1, (int)Math.Round(origH * r));
+            float dw = (inputSize - newW) / 2.0f;
+            float dh = (inputSize - newH) / 2.0f;
+            int padLeft = (int)Math.Round(dw - 0.1f);
+            int padTop = (int)Math.Round(dh - 0.1f);
+
+            using var tuval = new Bitmap(inputSize, inputSize, PixelFormat.Format24bppRgb);
+            using (var g = Graphics.FromImage(tuval))
             {
-                string detay = string.IsNullOrWhiteSpace(stderr)
-                    ? "Python betiği geçerli bir JSON çıktısı üretmedi."
-                    : stderr.Trim();
-                return new YoloAnalizSonucu
-                {
-                    Basarili = false,
-                    HataMesaji = detay
-                };
+                g.Clear(Color.FromArgb(114, 114, 114));
+                g.InterpolationMode = InterpolationMode.Bilinear;
+                g.PixelOffsetMode = PixelOffsetMode.Half;
+                g.SmoothingMode = SmoothingMode.None;
+                g.DrawImage(kaynak, padLeft, padTop, newW, newH);
             }
+
+            var tensor = new DenseTensor<float>(new[] { 1, 3, inputSize, inputSize });
+            var rect = new Rectangle(0, 0, inputSize, inputSize);
+            BitmapData data = tuval.LockBits(rect, ImageLockMode.ReadOnly, PixelFormat.Format24bppRgb);
 
             try
             {
-                using var doc = JsonDocument.Parse(jsonMetin);
-                var root = doc.RootElement;
+                int stride = data.Stride;
+                int byteSayisi = Math.Abs(stride) * inputSize;
+                byte[] pikseller = new byte[byteSayisi];
+                Marshal.Copy(data.Scan0, pikseller, 0, byteSayisi);
 
-                bool ok = root.TryGetProperty("ok", out var okEl) && okEl.GetBoolean();
-                if (!ok || exitCode != 0)
+                int kanalBoyutu = inputSize * inputSize;
+                var hedef = tensor.Buffer.Span;
+
+                for (int y = 0; y < inputSize; y++)
                 {
-                    string hata = root.TryGetProperty("hata", out var hEl)
-                        ? (hEl.GetString() ?? "Bilinmeyen analiz hatası.")
-                        : "Analiz başarısız oldu.";
+                    int satirBaslangic = y * stride;
+                    int hedefSatir = y * inputSize;
+                    for (int x = 0; x < inputSize; x++)
+                    {
+                        int p = satirBaslangic + (x * 3);
+                        int dst = hedefSatir + x;
+
+                        // GDI+ Format24bppRgb bellek sırası: B, G, R -> Tensör sırası: R, G, B
+                        hedef[dst] = pikseller[p + 2] / 255.0f;
+                        hedef[kanalBoyutu + dst] = pikseller[p + 1] / 255.0f;
+                        hedef[(kanalBoyutu * 2) + dst] = pikseller[p] / 255.0f;
+                    }
+                }
+            }
+            finally
+            {
+                tuval.UnlockBits(data);
+            }
+
+            return (tensor, r, padLeft, padTop);
+        }
+
+        private static float IouHesapla(HamKutu a, HamKutu b)
+        {
+            float xx1 = Math.Max(a.X1, b.X1);
+            float yy1 = Math.Max(a.Y1, b.Y1);
+            float xx2 = Math.Min(a.X2, b.X2);
+            float yy2 = Math.Min(a.Y2, b.Y2);
+
+            float w = Math.Max(0f, xx2 - xx1);
+            float h = Math.Max(0f, yy2 - yy1);
+            float kesisim = w * h;
+
+            float alanA = Math.Max(0f, a.X2 - a.X1) * Math.Max(0f, a.Y2 - a.Y1);
+            float alanB = Math.Max(0f, b.X2 - b.X1) * Math.Max(0f, b.Y2 - b.Y1);
+            float birlesim = alanA + alanB - kesisim;
+
+            return birlesim <= 0f ? 0f : kesisim / birlesim;
+        }
+
+        private static List<HamKutu> NmsUygula(List<HamKutu> adaylar, float iouEsigi)
+        {
+            var secilen = new List<HamKutu>();
+            foreach (var grup in adaylar.GroupBy(a => a.SinifId))
+            {
+                var sirali = grup.OrderByDescending(a => a.Skor).ToList();
+                var aktif = new bool[sirali.Count];
+                Array.Fill(aktif, true);
+
+                for (int i = 0; i < sirali.Count; i++)
+                {
+                    if (!aktif[i]) continue;
+                    var enIyi = sirali[i];
+                    secilen.Add(enIyi);
+
+                    for (int j = i + 1; j < sirali.Count; j++)
+                    {
+                        if (!aktif[j]) continue;
+                        if (IouHesapla(enIyi, sirali[j]) > iouEsigi)
+                        {
+                            aktif[j] = false;
+                        }
+                    }
+                }
+            }
+
+            return secilen.OrderByDescending(k => k.Skor).ToList();
+        }
+
+        public Task<YoloSistemDurumu> SistemDurumuKontrolEtAsync(CancellationToken ct = default)
+        {
+            return Task.Run(() =>
+            {
+                try
+                {
+                    ct.ThrowIfCancellationRequested();
+                    OturumAl();
+                    return new YoloSistemDurumu
+                    {
+                        Hazir = true,
+                        PythonYolu = "Yerleşik C# ONNX Runtime (Python Gerekmez)",
+                        UltralyticsSurum = "Microsoft.ML.OnnxRuntime 1.32.0 (YOLO11/v8)",
+                        ModelVar = true,
+                        Siniflar = _modelSiniflari.ToList(),
+                        Mesaj = $"Yerleşik AI motoru hazır (Python kurulumu gerekmez, {_modelSiniflari.Length} sınıf)"
+                    };
+                }
+                catch (Exception ex)
+                {
+                    return new YoloSistemDurumu
+                    {
+                        Hazir = false,
+                        PythonYolu = "Yerleşik C# ONNX Runtime",
+                        ModelVar = false,
+                        Mesaj = "AI motoru başlatılamadı: " + ex.Message
+                    };
+                }
+            }, ct);
+        }
+
+        public Task<YoloAnalizSonucu> TespitEtAsync(string gorselYolu, double guvenEsigi = 0.25, CancellationToken ct = default)
+        {
+            return Task.Run(() =>
+            {
+                if (string.IsNullOrWhiteSpace(gorselYolu) || !File.Exists(gorselYolu))
+                {
                     return new YoloAnalizSonucu
                     {
                         Basarili = false,
-                        HataMesaji = hata
+                        HataMesaji = "Seçilen görsel dosyası bulunamadı."
                     };
                 }
 
-                int sureMs = root.TryGetProperty("sure_ms", out var sEl) ? sEl.GetInt32() : 0;
-                string modelAdi = root.TryGetProperty("model", out var mEl) ? (mEl.GetString() ?? "trained.pt") : "trained.pt";
-
-                var tespitler = new List<HasarTespit>();
-                if (root.TryGetProperty("tespitler", out var tEl) && tEl.ValueKind == JsonValueKind.Array)
+                try
                 {
-                    int idx = 1;
-                    foreach (var item in tEl.EnumerateArray())
+                    ct.ThrowIfCancellationRequested();
+                    var sw = Stopwatch.StartNew();
+
+                    var oturum = OturumAl();
+                    using var kaynak = GorselServisi.GorselYukleKopya(gorselYolu);
+                    if (kaynak == null)
                     {
-                        string tur = item.TryGetProperty("tur", out var turEl) ? (turEl.GetString() ?? "Tespit") : "Tespit";
-                        string konum = item.TryGetProperty("konum", out var kEl) ? (kEl.GetString() ?? "Görsel Bölgesi") : "Görsel Bölgesi";
-                        double guven = item.TryGetProperty("guven", out var gEl) ? gEl.GetDouble() : 0;
-                        float x = item.TryGetProperty("x", out var xEl) ? (float)xEl.GetDouble() : 0;
-                        float y = item.TryGetProperty("y", out var yEl) ? (float)yEl.GetDouble() : 0;
-                        float w = item.TryGetProperty("w", out var wEl) ? (float)wEl.GetDouble() : 1;
-                        float h = item.TryGetProperty("h", out var hBoxEl) ? (float)hBoxEl.GetDouble() : 1;
+                        return new YoloAnalizSonucu
+                        {
+                            Basarili = false,
+                            HataMesaji = "Görsel dosyası okunamadı."
+                        };
+                    }
+
+                    int origW = kaynak.Width;
+                    int origH = kaynak.Height;
+                    var (tensor, r, padLeft, padTop) = LetterBoxTensorOlustur(kaynak, _girisBoyut);
+
+                    var girdiler = new List<NamedOnnxValue>
+                    {
+                        NamedOnnxValue.CreateFromTensor(_girisAdi, tensor)
+                    };
+
+                    Tensor<float> cikti;
+                    lock (_oturumKilit)
+                    {
+                        using var sonuclar = oturum.Run(girdiler);
+                        cikti = sonuclar.First().AsTensor<float>().Clone();
+                    }
+
+                    // Çıktı boyutu: [1, 4 + sinifSayisi, anchorSayisi]
+                    int kanalSayisi = cikti.Dimensions[1];
+                    int anchorSayisi = cikti.Dimensions[2];
+                    int sinifSayisi = kanalSayisi - 4;
+                    float esik = (float)Math.Clamp(guvenEsigi, 0.05, 0.95);
+
+                    var adaylar = new List<HamKutu>();
+                    for (int a = 0; a < anchorSayisi; a++)
+                    {
+                        int enIyiSinif = -1;
+                        float enIyiSkor = esik;
+
+                        for (int c = 0; c < sinifSayisi; c++)
+                        {
+                            float skor = cikti[0, 4 + c, a];
+                            if (skor > enIyiSkor)
+                            {
+                                enIyiSkor = skor;
+                                enIyiSinif = c;
+                            }
+                        }
+
+                        if (enIyiSinif < 0)
+                        {
+                            continue;
+                        }
+
+                        float cx = cikti[0, 0, a];
+                        float cy = cikti[0, 1, a];
+                        float bw = cikti[0, 2, a];
+                        float bh = cikti[0, 3, a];
+
+                        float x1 = Math.Clamp(((cx - (bw / 2f)) - padLeft) / r, 0f, origW);
+                        float y1 = Math.Clamp(((cy - (bh / 2f)) - padTop) / r, 0f, origH);
+                        float x2 = Math.Clamp(((cx + (bw / 2f)) - padLeft) / r, Math.Min(origW, x1 + 1f), origW);
+                        float y2 = Math.Clamp(((cy + (bh / 2f)) - padTop) / r, Math.Min(origH, y1 + 1f), origH);
+
+                        adaylar.Add(new HamKutu
+                        {
+                            SinifId = enIyiSinif,
+                            Skor = enIyiSkor,
+                            X1 = x1,
+                            Y1 = y1,
+                            X2 = x2,
+                            Y2 = y2
+                        });
+                    }
+
+                    var temizKutular = NmsUygula(adaylar, VarsayilanIouEsigi);
+                    var tespitler = new List<HasarTespit>(temizKutular.Count);
+
+                    for (int i = 0; i < temizKutular.Count; i++)
+                    {
+                        var k = temizKutular[i];
+                        string hamEtiket = k.SinifId >= 0 && k.SinifId < _modelSiniflari.Length
+                            ? _modelSiniflari[k.SinifId]
+                            : $"Sinif_{k.SinifId}";
+
+                        float w = Math.Max(1f, k.X2 - k.X1);
+                        float h = Math.Max(1f, k.Y2 - k.Y1);
+                        float cxOrig = k.X1 + (w / 2f);
+                        float cyOrig = k.Y1 + (h / 2f);
 
                         tespitler.Add(new HasarTespit
                         {
-                            HasarId = idx++,
-                            Tur = string.IsNullOrWhiteSpace(tur) ? "Tespit" : tur,
-                            Konum = string.IsNullOrWhiteSpace(konum) ? "Görsel Bölgesi" : konum,
-                            Guven = guven,
-                            X = x,
-                            Y = y,
-                            W = w,
-                            H = h
+                            HasarId = i + 1,
+                            Tur = EtiketTurkcelestir(hamEtiket),
+                            Konum = KonumHesapla(cxOrig, cyOrig, origW, origH),
+                            Guven = Math.Round(k.Skor, 4),
+                            X = (float)Math.Round(k.X1, 2),
+                            Y = (float)Math.Round(k.Y1, 2),
+                            W = (float)Math.Round(w, 2),
+                            H = (float)Math.Round(h, 2)
                         });
                     }
-                }
 
-                return new YoloAnalizSonucu
+                    sw.Stop();
+                    return new YoloAnalizSonucu
+                    {
+                        Basarili = true,
+                        Tespitler = tespitler,
+                        SureMs = (int)sw.ElapsedMilliseconds,
+                        ModelAdi = ModelDosyaAdi
+                    };
+                }
+                catch (Exception ex)
                 {
-                    Basarili = true,
-                    Tespitler = tespitler,
-                    SureMs = sureMs,
-                    ModelAdi = modelAdi
-                };
-            }
-            catch (JsonException ex)
-            {
-                return new YoloAnalizSonucu
-                {
-                    Basarili = false,
-                    HataMesaji = "YOLO çıktısı çözümlenemedi: " + ex.Message
-                };
-            }
+                    return new YoloAnalizSonucu
+                    {
+                        Basarili = false,
+                        HataMesaji = "ONNX analiz hatası: " + ex.Message
+                    };
+                }
+            }, ct);
         }
     }
 }
